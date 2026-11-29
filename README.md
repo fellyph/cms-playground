@@ -31,6 +31,11 @@ npx @cms-playground/cli start --joomla --blueprint=./blueprint.json
 npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json
 npx @cms-playground/cli build-snapshot --joomla --blueprint=./blueprint.json --output=./snapshot.zip
 
+# Export & publish any CMS as a static site (headless or on-demand via POST /__publish)
+npx @cms-playground/cli publish-static --wp --output=./dist
+npx @cms-playground/cli publish-static --kirby --output=./dist --base-url=https://example.com --clean
+npx @cms-playground/cli start --joomla --publish-static=./dist
+
 # Persist a local site directory, reset it cleanly, bind a custom host, or control log verbosity
 npx @cms-playground/cli start --joomla --site=./my-site --host=127.0.0.1 --verbosity=debug
 npx @cms-playground/cli start --joomla --site=./my-site --reset

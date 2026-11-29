@@ -60,9 +60,33 @@ export const myCmsAdapter = {
       await context.runPhp(`file_put_contents('title.txt', ${JSON.stringify(title)});`);
     },
   },
+
+  // 7. Optional static export hints (all fields optional; adminPath is excluded automatically)
+  staticExport: {
+    exclude: ['/admin', '/api'],
+    optionalSeeds: ['/sitemap.xml'],
+  },
 };
 
 registerAdapter(myCmsAdapter);
+```
+
+---
+
+## Custom Static Publishers
+
+Static publishing uses a pluggable publisher registry (`registerPublisher`, `getPublisher`, `listPublishers`) from `@cms-playground/core`. The built-in `local` publisher writes files atomically alongside `.cms-playground-manifest.json` (with per-file SHA-256 hashes and `computeManifestDiff()` support for incremental edge deploys).
+
+```js
+import { registerPublisher } from '@cms-playground/core';
+
+registerPublisher({
+  name: 'spacefast',
+  label: 'Spacefast',
+  async publish({ files, manifest, options, log }) {
+    return { target: 'spacefast', url: 'https://my-site.spacefast.app', filesWritten: files.size, bytes: manifest.stats.totalBytes };
+  },
+});
 ```
 
 ---

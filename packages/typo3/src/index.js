@@ -371,6 +371,9 @@ export const typo3Adapter = {
   phpExtensions: ['intl'],
   defaultVersion: '13',
   adminPath: '/typo3',
+  staticExport: {
+    exclude: ['/typo3'],
+  },
   cliEntrypoint: 'typo3/sysext/core/bin/typo3',
   blueprintSteps,
   blueprintStepSchemas: {

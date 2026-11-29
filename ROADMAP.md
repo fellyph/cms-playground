@@ -97,3 +97,18 @@ A phased roadmap for `@cms-playground`, modeled on [`@wp-playground/cli`](https:
   - `@cms-playground/laravel` (for PHP framework previews)
 - [ ] **Unified Blueprint & Browser bridge**
   - Share adapter Blueprint definitions between `@cms-playground/cli` and browser-based playgrounds (such as `joomla-playground`).
+
+---
+
+## Phase 6 — Static Publishing & CMS on Edge (`v1.1+`)
+
+*Goal: run any CMS admin on demand (backed by private object storage) and publish a fast static site to the edge.*
+
+- [x] **CMS-agnostic static export & local publisher (`publish-static` & `start --publish-static`)**
+  - In-process crawler across `PHPRequestHandler` + `adapter.serveStatic`, relative and `--base-url` URL rewriting, content-addressed `.cms-playground-manifest.json` with SHA-256 diffing, `404.html` & `_redirects`, pluggable `registerPublisher()` registry, and live `POST /__publish` endpoint during `start`.
+- [ ] **Remote edge publishers (`--target=spacefast`, `--target=cloudflare-pages`, `--target=cloudflare-r2`)**
+  - Incremental diff uploads using `computeManifestDiff()` so only added/modified assets are pushed.
+- [ ] **Private bucket state mounting (Admin on Edge)**
+  - Mount CMS state (SQLite DB, media uploads, config) from private buckets (Spacefast private storage, Cloudflare R2, S3) with pull-on-boot and push-on-save synchronization.
+- [ ] **Event-driven automatic publishing**
+  - CMS adapter save hooks and webhook triggers that automatically invoke `/__publish` whenever content is published or updated.

@@ -20,6 +20,7 @@ import {
   inspectCache,
   listAdapters,
   parseMountSpec,
+  publishStatic,
   registerAdapter,
   resolveCacheRoot,
   runBlueprintHeadless,
@@ -68,6 +69,7 @@ Usage:
   cms-playground start          --kirby[=<version>]  [options]
   cms-playground run-blueprint  --joomla --blueprint=<file|url> [options]
   cms-playground build-snapshot --joomla --output=./snapshot.zip [options]
+  cms-playground publish-static --joomla [--output=./dist] [--base-url=<url>] [options]
   cms-playground cli            --joomla [options] -- <cms-cli-args...>
   cms-playground fetch          [path] --joomla [options]
   cms-playground setup agent    [--agent <id>] [--project] [--yes] [--skip-mcp] [--dry-run]
@@ -81,6 +83,7 @@ Commands:
   start           Boot a CMS in PHP-WASM and start a local HTTP server
   run-blueprint   Run a Blueprint headlessly without starting an HTTP server
   build-snapshot  Boot a CMS, optionally run a Blueprint, and export a .zip snapshot
+  publish-static  Boot a CMS headlessly and export/publish a static version of the site
   cli             Run the CMS's native CLI (e.g. cli/joomla.php) in PHP-WASM
   fetch           One-shot HTTP request and verification against a booted CMS route
   setup agent     Install the bundled Agent Skill and configure MCP for coding agents
@@ -104,7 +107,14 @@ Options:
   --site=<dir>                   Mount an existing local site directory instead of a fresh bundle
   --reset                        Re-initialize a persistent --site directory from a fresh bundle
   --blueprint=<src>              Blueprint JSON file path or URL to execute after boot
-  --output=<path>                Output .zip path for build-snapshot
+  --output=<path>                Output path (.zip for build-snapshot, directory for publish-static)
+  --publish-static[=<dir>]       Enable static publishing on start via /__publish (default dir: ./dist)
+  --base-url=<url>               Canonical production base URL for static export (default: relative paths)
+  --target=<name>                Static publish target (default: local)
+  --clean                        Remove stale files from previous static publish manifest
+  --fail-on-error                Exit non-zero if static crawl encounters broken internal links
+  --max-pages=<number>           Maximum HTML pages to crawl during static export (default: 500)
+  --exclude=<prefix>             Additional URL prefix to skip during static export (repeatable)
   --mount=<src:vfs>              Mount a host folder into VFS after configure (repeatable)
   --mount-before-install=<s:v>   Mount a host folder into VFS before configure (repeatable)
   --auto-mount[=dir]             Auto-detect and mount a local CMS extension, theme, or content directory (default: CWD)
@@ -223,6 +233,13 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     reset: false,
     blueprint: null,
     output: null,
+    publishStatic: null,
+    baseUrl: null,
+    target: 'local',
+    clean: false,
+    failOnError: false,
+    maxPages: 500,
+    exclude: [],
     cwd: resolvedCwd,
     json: agentMode,
     paths: false,
@@ -298,6 +315,16 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
       continue;
     }
 
+    if (arg === '--clean') {
+      options.clean = true;
+      continue;
+    }
+
+    if (arg === '--fail-on-error') {
+      options.failOnError = true;
+      continue;
+    }
+
     if (arg === '--status') {
       options.status = true;
       continue;
@@ -331,6 +358,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
 
       if (key === 'auto-mount') {
         options.autoMount = inlineValue || true;
+        continue;
+      }
+
+      if (key === 'publish-static') {
+        options.publishStatic = inlineValue || true;
         continue;
       }
 
@@ -403,6 +435,27 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           break;
         case 'output':
           options.output = nextValue();
+          break;
+        case 'base-url':
+          options.baseUrl = nextValue();
+          break;
+        case 'target':
+          options.target = nextValue();
+          break;
+        case 'max-pages': {
+          const parsedMax = Number(nextValue());
+          if (!Number.isInteger(parsedMax) || parsedMax < 1) {
+            throw new PlaygroundError(`Invalid --max-pages value: ${parsedMax}. Expected a positive integer.`, {
+              code: 'invalid_option',
+              exitCode: EXIT_CODES.VALIDATION,
+              suggestions: ['Pass a positive integer, e.g. --max-pages=200.'],
+            });
+          }
+          options.maxPages = parsedMax;
+          break;
+        }
+        case 'exclude':
+          options.exclude.push(nextValue());
           break;
         case 'mount':
           options.mounts.push(parseMountSpec(nextValue(), effectiveCwd));
@@ -541,7 +594,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     if (options.json) {
       emitJson({
         help: HELP_TEXT,
-        commands: ['start', 'run-blueprint', 'build-snapshot', 'cli', 'fetch', 'setup agent', 'agents init', 'cache', 'mcp', 'list', 'map'],
+        commands: ['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'cli', 'fetch', 'setup agent', 'agents init', 'cache', 'mcp', 'list', 'map'],
       });
     } else {
       console.log(HELP_TEXT);
@@ -751,6 +804,19 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   const resolvedAutoMount = resolveAutoMountPath(options.autoMount, baseDir);
 
   if (command === 'start') {
+    const publishStaticConfig = options.publishStatic
+      ? {
+          outputDir: typeof options.publishStatic === 'string'
+            ? resolve(baseDir, options.publishStatic)
+            : (resolvedOutput ?? resolve(baseDir, './dist')),
+          target: options.target,
+          baseUrl: options.baseUrl,
+          clean: options.clean,
+          maxPages: options.maxPages,
+          exclude: options.exclude,
+        }
+      : null;
+
     const instance = await startPlayground({
       adapter,
       version: cmsVersion,
@@ -763,6 +829,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       mounts: options.mounts,
       autoMount: resolvedAutoMount,
       blueprintSource: resolvedBlueprint,
+      publishStatic: publishStaticConfig,
       verbosity: options.verbosity,
       quiet: effectiveQuiet,
     });
@@ -771,6 +838,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       emitJson({
         url: instance.url,
         adminUrl: instance.adminUrl,
+        ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
         username: instance.username,
         password: instance.password,
         cms: adapter.name,
@@ -785,6 +853,9 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       console.log(`  Site:  ${instance.url}/`);
       console.log(`  Admin: ${instance.adminUrl}`);
       console.log(`  Login: ${instance.username} / ${instance.password}`);
+      if (instance.publishUrl) {
+        console.log(`  Publish: POST ${instance.publishUrl} -> ${instance.publishOutputDir}`);
+      }
       console.log('Press Ctrl+C to stop.');
     }
 
@@ -861,6 +932,75 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       });
     } else if (!options.quiet) {
       console.log(`Snapshot written to ${result.outputPath} (${result.bytes} bytes).`);
+    }
+
+    return EXIT_CODES.OK;
+  }
+
+  if (command === 'publish-static') {
+    const outputDir = resolvedOutput
+      ?? (typeof options.publishStatic === 'string'
+        ? resolve(baseDir, options.publishStatic)
+        : resolve(baseDir, './dist'));
+
+    const result = await publishStatic({
+      adapter,
+      outputDir,
+      target: options.target,
+      baseUrl: options.baseUrl,
+      clean: options.clean,
+      maxPages: options.maxPages,
+      exclude: options.exclude,
+      blueprintSource: resolvedBlueprint,
+      version: cmsVersion,
+      phpVersion: options.php,
+      site: resolvedSite,
+      reset: options.reset,
+      mountsBeforeInstall: options.mountsBeforeInstall,
+      mounts: options.mounts,
+      autoMount: resolvedAutoMount,
+      verbosity: options.verbosity,
+      quiet: effectiveQuiet,
+    });
+
+    if (options.json) {
+      emitJson({
+        cms: adapter.name,
+        version: result.version,
+        phpVersion: result.phpVersion,
+        target: result.target,
+        outputDir: result.outputDir,
+        url: result.url,
+        pages: result.pages,
+        assets: result.assets,
+        filesWritten: result.filesWritten,
+        filesDeleted: result.filesDeleted,
+        bytes: result.bytes,
+        durationMs: result.durationMs,
+        warnings: result.warnings,
+        errors: result.errors,
+        mounts: result.mounts,
+      });
+    } else if (!options.quiet) {
+      const dest = result.url ?? result.outputDir ?? result.target;
+      console.log(
+        `Published ${adapter.label} ${result.version} static site to ${dest} ` +
+        `(${result.pages} page(s), ${result.assets} asset(s), ${result.bytes} bytes, ${result.durationMs} ms).`
+      );
+      if (result.warnings?.length > 0) {
+        console.log(`Warnings: ${result.warnings.length} (see .cms-playground-manifest.json for details).`);
+      }
+      if (result.errors?.length > 0) {
+        console.error(`Crawl errors: ${result.errors.length} broken internal link(s) detected:`);
+        for (const err of result.errors.slice(0, 10)) {
+          const from = err.referrer ? ` (from ${err.referrer})` : '';
+          console.error(`  - ${err.path}: ${err.message}${from}`);
+        }
+      }
+    }
+
+    if (options.failOnError && result.errors?.length > 0) {
+      return EXIT_CODES.ERROR;
     }
 
     return EXIT_CODES.OK;

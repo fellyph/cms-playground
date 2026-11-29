@@ -227,6 +227,9 @@ export const drupalAdapter = {
   phpExtensions: ['intl'],
   defaultVersion: 'latest',
   adminPath: '/user/login',
+  staticExport: {
+    exclude: ['/user', '/admin', '/core/install.php', '/node/add', '/batch'],
+  },
   cliEntrypoint: null,
   blueprintSteps,
   blueprintStepSchemas: {

@@ -28,6 +28,7 @@ import {
   runPhpCode,
   unpackZip,
 } from './runtime.js';
+import { exportStaticSite, getPublisher, listPublishers } from './static/index.js';
 
 const SITE_LOCK_FILE = '.cms-playground.lock';
 const SITE_MARKER_FILE = '.cms-playground-site.json';
@@ -448,6 +449,62 @@ function closeHttpServer(server) {
   });
 }
 
+function resolvePublisherOrThrow(targetName) {
+  const name = targetName ?? 'local';
+  const publisher = getPublisher(name);
+
+  if (!publisher) {
+    const available = listPublishers().map((p) => p.name).join(', ') || '(none)';
+    throw new PlaygroundError(`Unknown publish target "${name}". Available targets: ${available}`, {
+      code: 'invalid_option',
+      exitCode: EXIT_CODES.VALIDATION,
+      suggestions: [`Specify one of: ${available}`],
+    });
+  }
+
+  return publisher;
+}
+
+/**
+ * Creates a unified in-process request dispatcher shared by the HTTP server and static exporter.
+ */
+function createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serialized }) {
+  return async ({ url, method = 'GET', headers = {}, body = undefined }) => {
+    if (adapter.serveStatic && ['GET', 'HEAD'].includes(method)) {
+      const staticResult = await adapter.serveStatic({
+        request: { url, method, headers },
+        bundle,
+        cacheDir: staticCacheDir,
+      });
+
+      if (staticResult) {
+        return {
+          status: staticResult.status ?? 200,
+          headers: staticResult.headers ?? {},
+          body: staticResult.body instanceof Uint8Array ? staticResult.body : new Uint8Array(staticResult.body ?? []),
+          isStatic: true,
+        };
+      }
+    }
+
+    const phpResponse = await serialized(() =>
+      handler.request({
+        url,
+        method,
+        headers,
+        body: body && body.length ? new Uint8Array(body) : undefined,
+      })
+    );
+
+    return {
+      status: phpResponse.httpStatusCode,
+      headers: phpResponse.headers,
+      body: phpResponse.bytes,
+      isStatic: false,
+    };
+  };
+}
+
 /**
  * Boots a CMS adapter in PHP-WASM and serves it over HTTP on localhost.
  */
@@ -463,10 +520,28 @@ export async function startPlayground({
   mounts = [],
   autoMount = null,
   blueprintSource = null,
+  publishStatic: publishStaticOptions = null,
   verbosity = 'normal',
   quiet = false,
   log = (msg) => console.log(msg),
 } = {}) {
+  const publishConfig = publishStaticOptions
+    ? {
+        outputDir: typeof publishStaticOptions === 'string'
+          ? publishStaticOptions
+          : (publishStaticOptions.outputDir ?? './dist'),
+        target: typeof publishStaticOptions === 'object' ? (publishStaticOptions.target ?? 'local') : 'local',
+        baseUrl: typeof publishStaticOptions === 'object' ? (publishStaticOptions.baseUrl ?? null) : null,
+        clean: typeof publishStaticOptions === 'object' ? Boolean(publishStaticOptions.clean) : false,
+        maxPages: typeof publishStaticOptions === 'object' ? (publishStaticOptions.maxPages ?? 500) : 500,
+        exclude: typeof publishStaticOptions === 'object' ? (publishStaticOptions.exclude ?? []) : [],
+        seeds: typeof publishStaticOptions === 'object' ? (publishStaticOptions.seeds ?? []) : [],
+        writeManifest: typeof publishStaticOptions === 'object' ? publishStaticOptions.writeManifest !== false : true,
+      }
+    : null;
+
+  const publisher = publishConfig ? resolvePublisherOrThrow(publishConfig.target) : null;
+
   let handleRequest = null;
 
   const server = http.createServer((request, response) => {
@@ -542,7 +617,82 @@ export async function startPlayground({
   try {
     const serialized = createRequestQueue();
     const staticCacheDir = adapter.serveStatic ? getCacheDir(adapter.name) : null;
+    const dispatch = createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serialized });
     let isClosing = false;
+    let publishInProgress = false;
+    let lastPublish = null;
+
+    const triggerPublish = async (overrides = {}) => {
+      const cfg = publishConfig
+        ? { ...publishConfig, ...overrides }
+        : {
+            outputDir: overrides.outputDir ?? './dist',
+            target: overrides.target ?? 'local',
+            baseUrl: overrides.baseUrl ?? null,
+            clean: Boolean(overrides.clean),
+            maxPages: overrides.maxPages ?? 500,
+            exclude: overrides.exclude ?? [],
+            seeds: overrides.seeds ?? [],
+            writeManifest: overrides.writeManifest !== false,
+          };
+      const activePublisher = overrides.target
+        ? resolvePublisherOrThrow(overrides.target)
+        : (publisher ?? resolvePublisherOrThrow(cfg.target));
+
+      if (publishInProgress) {
+        throw new Error('Publish already in progress');
+      }
+
+      publishInProgress = true;
+      try {
+        const exported = await exportStaticSite({
+          dispatch,
+          adapter,
+          version: bundle?.version ?? effectiveVersion,
+          phpVersion: effectivePhp,
+          siteUrl: boundUrl,
+          baseUrl: cfg.baseUrl,
+          seeds: cfg.seeds,
+          exclude: cfg.exclude,
+          maxPages: cfg.maxPages,
+          php,
+          documentRoot: DOCUMENT_ROOT,
+          log: statusLog,
+        });
+
+        const published = await activePublisher.publish({
+          files: exported.files,
+          manifest: exported.manifest,
+          options: {
+            outputDir: cfg.outputDir,
+            clean: cfg.clean,
+            writeManifest: cfg.writeManifest,
+          },
+          log: statusLog,
+        });
+
+        lastPublish = {
+          ok: true,
+          target: published.target,
+          outputDir: published.outputDir ?? null,
+          url: published.url ?? null,
+          pages: exported.manifest.stats.pages,
+          assets: exported.manifest.stats.assets,
+          filesWritten: published.filesWritten,
+          filesDeleted: published.filesDeleted ?? 0,
+          totalBytes: published.bytes,
+          durationMs: exported.manifest.stats.durationMs,
+          warnings: exported.manifest.stats.warnings,
+          errors: exported.manifest.stats.errors,
+          diff: published.diff ?? null,
+          generatedAt: exported.manifest.generatedAt,
+        };
+
+        return { ...lastPublish, manifest: exported.manifest };
+      } finally {
+        publishInProgress = false;
+      }
+    };
 
     handleRequest = async (request, response) => {
       if (isClosing) {
@@ -555,24 +705,45 @@ export async function startPlayground({
       const started = performance.now();
 
       try {
-        // Allow the adapter to serve static assets (e.g. Joomla's split /media/ bundle) directly.
-        if (adapter.serveStatic && ['GET', 'HEAD'].includes(request.method)) {
-          const staticResult = await adapter.serveStatic({
-            request,
-            bundle,
-            cacheDir: staticCacheDir,
-          });
-
-          if (staticResult) {
-            response.statusCode = staticResult.status ?? 200;
-
-            for (const [name, value] of Object.entries(staticResult.headers ?? {})) {
-              response.setHeader(name, value);
+        // Control endpoint for on-demand static publishing when --publish-static is active.
+        if (publishConfig) {
+          const parsedUrl = new URL(request.url, boundUrl);
+          if (parsedUrl.pathname === '/__publish' || parsedUrl.pathname === '/__publish/') {
+            if (request.method === 'GET') {
+              const payload = JSON.stringify({
+                enabled: true,
+                target: publishConfig.target,
+                outputDir: resolve(publishConfig.outputDir),
+                baseUrl: publishConfig.baseUrl,
+                inProgress: publishInProgress,
+                lastPublish,
+              });
+              response.statusCode = 200;
+              response.setHeader('content-type', 'application/json; charset=utf-8');
+              response.end(payload);
+              return;
             }
 
-            response.end(request.method === 'HEAD' ? undefined : Buffer.from(staticResult.body));
-            statusLog(`${request.method} ${request.url} ${response.statusCode} ${Math.round(performance.now() - started)} ms [static]`);
+            if (request.method === 'POST') {
+              if (publishInProgress) {
+                response.statusCode = 409;
+                response.setHeader('content-type', 'application/json; charset=utf-8');
+                response.end(JSON.stringify({ ok: false, error: 'Publish already in progress' }));
+                return;
+              }
 
+              const result = await triggerPublish();
+              const { manifest: _omitManifest, ...summary } = result;
+              response.statusCode = 200;
+              response.setHeader('content-type', 'application/json; charset=utf-8');
+              response.end(JSON.stringify(summary));
+              statusLog(`POST /__publish 200 ${Math.round(performance.now() - started)} ms (${summary.filesWritten} files)`);
+              return;
+            }
+
+            response.statusCode = 405;
+            response.setHeader('allow', 'GET, POST');
+            response.end('Method Not Allowed');
             return;
           }
         }
@@ -587,23 +758,22 @@ export async function startPlayground({
           Object.entries(request.headers).map(([name, value]) => [name, Array.isArray(value) ? value.join(', ') : value])
         );
         const body = Buffer.concat(chunks);
-        const phpResponse = await serialized(() =>
-          handler.request({
-            url: request.url,
-            method: request.method,
-            headers,
-            body: body.length ? new Uint8Array(body) : undefined,
-          })
-        );
+        const dispatched = await dispatch({
+          url: request.url,
+          method: request.method,
+          headers,
+          body: body.length ? new Uint8Array(body) : undefined,
+        });
 
-        response.statusCode = phpResponse.httpStatusCode;
+        response.statusCode = dispatched.status;
 
-        for (const [name, value] of Object.entries(phpResponse.headers)) {
+        for (const [name, value] of Object.entries(dispatched.headers)) {
           response.setHeader(name, value);
         }
 
-        response.end(request.method === 'HEAD' ? undefined : Buffer.from(phpResponse.bytes));
-        statusLog(`${request.method} ${request.url} ${phpResponse.httpStatusCode} ${Math.round(performance.now() - started)} ms`);
+        response.end(request.method === 'HEAD' ? undefined : Buffer.from(dispatched.body));
+        const suffix = dispatched.isStatic ? ' [static]' : '';
+        statusLog(`${request.method} ${request.url} ${dispatched.status} ${Math.round(performance.now() - started)} ms${suffix}`);
       } catch (error) {
         if (!response.headersSent) {
           response.statusCode = 500;
@@ -622,12 +792,15 @@ export async function startPlayground({
       port: boundPort,
       adminUrl: `${boundUrl}${adapter.adminPath ?? '/'}`,
       landingUrl: `${boundUrl}${landingPage}`,
+      publishUrl: publishConfig ? `${boundUrl}/__publish` : null,
+      publishOutputDir: publishConfig ? resolve(publishConfig.outputDir) : null,
       username: info.username ?? 'admin',
       password: info.password ?? password,
       version: bundle?.version ?? effectiveVersion,
       phpVersion: effectivePhp,
       mounts: booted.mounts,
       php,
+      publish: triggerPublish,
       close: async () => {
         isClosing = true;
         await closeHttpServer(server);
@@ -763,6 +936,113 @@ export async function buildSnapshot({
     return {
       outputPath: absOutput,
       bytes: zipBytes.byteLength,
+      version: booted.bundle?.version ?? booted.effectiveVersion,
+      phpVersion: booted.effectivePhp,
+      mounts: booted.mounts,
+    };
+  } finally {
+    try {
+      booted.php.exit();
+    } catch {}
+    booted.releaseSiteLock?.();
+  }
+}
+
+/**
+ * Boots a CMS headlessly, crawls and rewrites it to static files, and publishes via the selected target.
+ */
+export async function publishStatic({
+  adapter,
+  outputDir = './dist',
+  target = 'local',
+  baseUrl = null,
+  clean = false,
+  maxPages = 500,
+  exclude = [],
+  seeds = [],
+  writeManifest = true,
+  url = 'http://127.0.0.1:8790',
+  blueprintSource = null,
+  version = null,
+  phpVersion = null,
+  site = null,
+  reset = false,
+  mountsBeforeInstall = [],
+  mounts = [],
+  autoMount = null,
+  verbosity = 'normal',
+  quiet = false,
+  log = (msg) => console.log(msg),
+}) {
+  const publisher = resolvePublisherOrThrow(target);
+
+  const booted = await bootSite({
+    adapter,
+    version,
+    phpVersion,
+    url,
+    site,
+    reset,
+    mountsBeforeInstall,
+    mounts,
+    autoMount,
+    blueprintSource,
+    verbosity,
+    quiet,
+    log,
+  });
+
+  try {
+    const serialized = createRequestQueue();
+    const staticCacheDir = adapter.serveStatic ? getCacheDir(adapter.name) : null;
+    const dispatch = createSiteDispatcher({
+      adapter,
+      handler: booted.handler,
+      bundle: booted.bundle,
+      staticCacheDir,
+      serialized,
+    });
+
+    const exported = await exportStaticSite({
+      dispatch,
+      adapter,
+      version: booted.bundle?.version ?? booted.effectiveVersion,
+      phpVersion: booted.effectivePhp,
+      siteUrl: url,
+      baseUrl,
+      seeds,
+      exclude,
+      maxPages,
+      php: booted.php,
+      documentRoot: DOCUMENT_ROOT,
+      log: booted.statusLog,
+    });
+
+    const published = await publisher.publish({
+      files: exported.files,
+      manifest: exported.manifest,
+      options: {
+        outputDir,
+        clean,
+        writeManifest,
+      },
+      log: booted.statusLog,
+    });
+
+    return {
+      target: published.target,
+      outputDir: published.outputDir ?? null,
+      url: published.url ?? null,
+      filesWritten: published.filesWritten,
+      filesDeleted: published.filesDeleted ?? 0,
+      bytes: published.bytes,
+      pages: exported.manifest.stats.pages,
+      assets: exported.manifest.stats.assets,
+      durationMs: exported.manifest.stats.durationMs,
+      warnings: exported.manifest.stats.warnings,
+      errors: exported.manifest.stats.errors,
+      diff: published.diff ?? null,
+      manifest: exported.manifest,
       version: booted.bundle?.version ?? booted.effectiveVersion,
       phpVersion: booted.effectivePhp,
       mounts: booted.mounts,

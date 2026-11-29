@@ -342,6 +342,9 @@ export const joomlaAdapter = {
   supportedPhp: ['8.3', '8.4', '8.5'],
   defaultVersion: 'latest',
   adminPath: '/administrator/',
+  staticExport: {
+    exclude: ['/administrator', '/api', '/component/users', '/component/mailto', '/component/finder'],
+  },
   cliEntrypoint: 'cli/joomla.php',
   blueprintSteps,
   blueprintStepSchemas,
