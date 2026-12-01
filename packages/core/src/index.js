@@ -29,4 +29,27 @@ export {
   runPhpCode,
   unpackZip,
 } from './runtime.js';
-export { buildSnapshot, runBlueprintHeadless, runCmsCli, startPlayground } from './server.js';
+export {
+  buildSnapshot,
+  publishStatic,
+  runBlueprintHeadless,
+  runCmsCli,
+  startPlayground,
+} from './server.js';
+export {
+  MANIFEST_FILENAME,
+  buildManifest,
+  computeManifestDiff,
+  crawlSite,
+  exportStaticSite,
+  getPublisher,
+  listPublishers,
+  localPublisher,
+  normalizeBaseUrl,
+  registerPublisher,
+  resolveOutputCollisions,
+  rewriteCss,
+  rewriteHtml,
+  rewriteUrl,
+  rewriteXml,
+} from './static/index.js';

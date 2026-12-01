@@ -104,6 +104,9 @@ export const kirbyAdapter = {
   phpExtensions: ['intl'],
   defaultVersion: 'latest',
   adminPath: '/panel',
+  staticExport: {
+    exclude: ['/panel', '/api'],
+  },
   cliEntrypoint: null,
   blueprintSteps,
   blueprintStepSchemas: {

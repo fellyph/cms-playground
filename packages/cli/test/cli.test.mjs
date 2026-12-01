@@ -331,4 +331,40 @@ describe('@cms-playground/cli run() command dispatch', () => {
       rmSync(workDir, { recursive: true, force: true });
     }
   });
+
+  it('parses publish-static command and start --publish-static flags', () => {
+    const cmd = parseCliArgs([
+      'publish-static',
+      '--wp=6.7',
+      '--output=./public',
+      '--base-url=https://example.com',
+      '--target=local',
+      '--clean',
+      '--fail-on-error',
+      '--max-pages=100',
+      '--exclude=/private',
+      '--exclude=/drafts',
+    ]);
+
+    assert.equal(cmd.command, 'publish-static');
+    assert.equal(cmd.cms, 'wp');
+    assert.equal(cmd.cmsVersion, '6.7');
+    assert.equal(cmd.options.output, './public');
+    assert.equal(cmd.options.baseUrl, 'https://example.com');
+    assert.equal(cmd.options.target, 'local');
+    assert.equal(cmd.options.clean, true);
+    assert.equal(cmd.options.failOnError, true);
+    assert.equal(cmd.options.maxPages, 100);
+    assert.deepEqual(cmd.options.exclude, ['/private', '/drafts']);
+
+    const flagDefault = parseCliArgs(['start', '--joomla', '--publish-static']);
+    assert.equal(flagDefault.command, 'start');
+    assert.equal(flagDefault.options.publishStatic, true);
+
+    const flagDir = parseCliArgs(['start', '--kirby', '--publish-static=./out']);
+    assert.equal(flagDir.command, 'start');
+    assert.equal(flagDir.options.publishStatic, './out');
+
+    assert.throws(() => parseCliArgs(['publish-static', '--wp', '--max-pages=0']), /Invalid --max-pages/);
+  });
 });
