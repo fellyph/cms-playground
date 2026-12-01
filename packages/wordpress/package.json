@@ -1,6 +1,6 @@
 {
   "name": "@cms-playground/wordpress",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WordPress adapter for @cms-playground",
   "license": "GPL-2.0-or-later",
   "type": "module",
@@ -27,6 +27,6 @@
     ".": "./src/index.js"
   },
   "dependencies": {
-    "@cms-playground/core": "0.1.0"
+    "@cms-playground/core": "0.2.0"
   }
 }
