@@ -19,13 +19,13 @@ import { loadDocsCatalog, queryDocs } from './docs.js';
 import { buildCliMap } from './map.js';
 import { summarizeHtmlBody } from './fetch.js';
 
-export const MCP_SERVER_INFO = Object.freeze({
+const MCP_SERVER_INFO = Object.freeze({
   name: 'cms-playground',
   version: '0.1.0',
 });
 
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-03-26', '2024-11-05']);
-export const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-03-26', '2024-11-05']);
+const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const MAX_LOG_LINES = 500;
 const MAX_FETCH_BODY_BYTES = 64 * 1024;

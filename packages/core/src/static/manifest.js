@@ -7,7 +7,7 @@ export const MANIFEST_FILENAME = '.cms-playground-manifest.json';
 /**
  * Computes the SHA-256 hex digest of a Uint8Array or Buffer.
  */
-export function sha256Hex(bytes) {
+function sha256Hex(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 

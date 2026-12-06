@@ -11,7 +11,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { EXIT_CODES, PlaygroundError, getAdapter, listAdapters } from '@cms-playground/core';
 
-export const AGENTS_FILENAME = 'AGENTS.md';
+const AGENTS_FILENAME = 'AGENTS.md';
 export const AGENTS_START_MARKER = '<!-- CMS-PLAYGROUND START -->';
 export const AGENTS_END_MARKER = '<!-- CMS-PLAYGROUND END -->';
 
@@ -59,7 +59,7 @@ function findProjectConfig(projectDir) {
 /**
  * Detects the project's CMS from `.cms-playground.json` or registered adapter `--auto-mount` heuristics.
  */
-export async function detectProjectCms(projectDir, { getAdapterImpl = getAdapter, listAdaptersImpl = listAdapters } = {}) {
+async function detectProjectCms(projectDir, { getAdapterImpl = getAdapter, listAdaptersImpl = listAdapters } = {}) {
   const absDir = resolve(projectDir);
   const foundConfig = findProjectConfig(absDir);
 
@@ -110,7 +110,7 @@ export async function detectProjectCms(projectDir, { getAdapterImpl = getAdapter
 /**
  * Renders the managed AGENTS.md block wrapped in start/end HTML comment markers.
  */
-export function renderAgentsBlock(detected) {
+function renderAgentsBlock(detected) {
   const lines = [
     AGENTS_START_MARKER,
     '## Local CMS Development (`@cms-playground`)',

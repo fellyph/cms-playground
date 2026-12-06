@@ -81,7 +81,7 @@ function resolveInternalUrl(rawUrl, currentUrl, siteOrigin) {
 /**
  * Extracts internal URLs referenced from CSS (url(...) and @import).
  */
-export function extractLinksFromCss(css, currentUrl, siteOrigin) {
+function extractLinksFromCss(css, currentUrl, siteOrigin) {
   const results = [];
 
   for (const match of css.matchAll(/url\(\s*(["']?)([^)"']+)\1\s*\)/gi)) {
@@ -104,7 +104,7 @@ export function extractLinksFromCss(css, currentUrl, siteOrigin) {
 /**
  * Extracts internal URLs referenced from an HTML document (standard links, lazy attributes, SVG, OG, importmap, CSS).
  */
-export function extractLinksFromHtml(html, currentUrl, siteOrigin) {
+function extractLinksFromHtml(html, currentUrl, siteOrigin) {
   const results = [];
 
   // Standard + lazy-load + SVG attributes (note: <form action> is intentionally not matched).
@@ -196,7 +196,7 @@ export function extractLinksFromHtml(html, currentUrl, siteOrigin) {
 /**
  * Extracts internal URLs referenced from XML (sitemap.xml <loc>, Atom/RSS href).
  */
-export function extractLinksFromXml(xml, currentUrl, siteOrigin) {
+function extractLinksFromXml(xml, currentUrl, siteOrigin) {
   const results = [];
 
   for (const match of xml.matchAll(/<loc>([^<]+)<\/loc>/gi)) {
@@ -219,7 +219,7 @@ export function extractLinksFromXml(xml, currentUrl, siteOrigin) {
 /**
  * Checks whether a normalized pathname matches any excluded prefix.
  */
-export function isExcludedPath(pathname, excludePrefixes = []) {
+function isExcludedPath(pathname, excludePrefixes = []) {
   const normalized = pathname.toLowerCase();
 
   for (const rawPrefix of excludePrefixes) {

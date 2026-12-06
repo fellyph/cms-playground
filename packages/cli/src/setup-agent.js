@@ -23,12 +23,12 @@ export const BUNDLED_SKILL_DIR = resolve(__dirname, '../skills/cms-playground');
 
 export const MCP_SERVER_NAME = 'cms-playground';
 
-export const MCP_STDIO_ENTRY = Object.freeze({
+const MCP_STDIO_ENTRY = Object.freeze({
   command: 'npx',
   args: ['-y', '@cms-playground/cli', 'mcp'],
 });
 
-export const VSCODE_MCP_STDIO_ENTRY = Object.freeze({
+const VSCODE_MCP_STDIO_ENTRY = Object.freeze({
   type: 'stdio',
   command: 'npx',
   args: ['-y', '@cms-playground/cli', 'mcp'],
@@ -37,7 +37,7 @@ export const VSCODE_MCP_STDIO_ENTRY = Object.freeze({
 /**
  * Supported coding agent client definitions.
  */
-export const AGENT_TARGETS = Object.freeze({
+const AGENT_TARGETS = Object.freeze({
   'claude-code': {
     id: 'claude-code',
     label: 'Claude Code',
@@ -123,8 +123,8 @@ export const AGENT_TARGETS = Object.freeze({
   },
 });
 
-export const SUPPORTED_AGENT_IDS = Object.freeze(Object.keys(AGENT_TARGETS));
-export const ACCEPTED_AGENT_SELECTORS = Object.freeze(['auto', 'all', ...SUPPORTED_AGENT_IDS]);
+const SUPPORTED_AGENT_IDS = Object.freeze(Object.keys(AGENT_TARGETS));
+const ACCEPTED_AGENT_SELECTORS = Object.freeze(['auto', 'all', ...SUPPORTED_AGENT_IDS]);
 
 /**
  * Validates and normalizes requested agent selectors.

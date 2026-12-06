@@ -100,7 +100,7 @@ export function hasSkippedQueryParam(search = '') {
 /**
  * Returns sorted content-routing query parameters (strips cache-busters and tracking params).
  */
-export function extractContentQueryParams(pathname, search = '') {
+function extractContentQueryParams(pathname, search = '') {
   if (!search || STATIC_ASSET_EXT_RE.test(pathname)) {
     return [];
   }

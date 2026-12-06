@@ -129,15 +129,8 @@ export async function exportStaticSite({
   return { files: rewrittenFiles, manifest };
 }
 
-export { MANIFEST_FILENAME, buildManifest, computeManifestDiff, sha256Hex } from './manifest.js';
-export {
-  crawlSite,
-  extractLinksFromCss,
-  extractLinksFromHtml,
-  extractLinksFromXml,
-  isExcludedPath,
-  resolveOutputCollisions,
-} from './crawler.js';
+export { MANIFEST_FILENAME, buildManifest, computeManifestDiff } from './manifest.js';
+export { crawlSite, resolveOutputCollisions } from './crawler.js';
 export {
   getPublisher,
   listPublishers,
@@ -146,12 +139,7 @@ export {
 } from './publisher.js';
 export { spacefastPublisher } from './spacefast-publisher.js';
 export {
-  isCssContentType,
-  isHtmlContentType,
-  isXmlContentType,
   normalizeBaseUrl,
-  normalizeUrlPathname,
-  outputPathForUrlPath,
   rewriteCss,
   rewriteHtml,
   rewriteUrl,

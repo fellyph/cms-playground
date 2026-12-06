@@ -6,7 +6,6 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const DOCS_DIR = join(ROOT, 'docs');
 const OUT_FILE = join(ROOT, 'packages/cli/docs-index.json');
 
 function toSlug(filename) {
