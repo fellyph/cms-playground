@@ -87,6 +87,7 @@ describe('@cms-playground/core runtime', () => {
     const p2 = randomPassword(24);
     assert.equal(p1.length, 12);
     assert.equal(p2.length, 24);
+    assert.match(p2, /^[a-zA-Z0-9]+$/);
     assert.notEqual(p1, randomPassword());
   });
 });

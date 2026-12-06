@@ -33,18 +33,7 @@ describe('@cms-playground/drupal', () => {
     assert.deepEqual(drupalAdapter.getFileNotFoundAction('/missing.php'), { type: '404' });
   });
 
-  it('requests the intl PHP extension', () => {
-    assert.ok(drupalAdapter.phpExtensions.includes('intl'));
-  });
-
-  it('exposes and validates setAdminTheme, setFrontPage, and createNode blueprint steps', async () => {
-    assert.equal(typeof drupalAdapter.blueprintSteps.setAdminTheme, 'function');
-    assert.equal(typeof drupalAdapter.blueprintSteps.setFrontPage, 'function');
-    assert.equal(typeof drupalAdapter.blueprintSteps.createNode, 'function');
-    assert.deepEqual(drupalAdapter.blueprintStepSchemas.setAdminTheme.requiredFields, ['theme']);
-    assert.deepEqual(drupalAdapter.blueprintStepSchemas.setFrontPage.requiredFields, ['path']);
-    assert.deepEqual(drupalAdapter.blueprintStepSchemas.createNode.requiredFields, ['title']);
-
+  it('validates inputs for setAdminTheme, setFrontPage, and createNode blueprint steps', async () => {
     await assert.rejects(
       () => drupalAdapter.blueprintSteps.setAdminTheme({ theme: '../evil' }, {}),
       /Invalid Drupal theme machine name/

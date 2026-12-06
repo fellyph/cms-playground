@@ -65,6 +65,10 @@ describe('@cms-playground/core cache', () => {
         return;
       }
 
+      if (req.url === '/slow') {
+        return;
+      }
+
       res.statusCode = 500;
       res.end('error');
     });
@@ -104,6 +108,14 @@ describe('@cms-playground/core cache', () => {
       );
       assert.equal(existsSync(missingDest), false);
       assert.equal(readdirSync(workDir).filter((f) => f.endsWith('.tmp')).length, 0);
+
+      // Timeout aborts stalled download without leaving partial output
+      const slowDest = join(workDir, 'slow.bin');
+      await assert.rejects(
+        () => downloadToCache(`${baseUrl}/slow`, slowDest, { timeoutMs: 100 }),
+        (err) => err.name === 'TimeoutError' || err.name === 'AbortError'
+      );
+      assert.equal(existsSync(slowDest), false);
     } finally {
       await new Promise((r) => {
         server.close(() => r());

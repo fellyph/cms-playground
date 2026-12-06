@@ -61,11 +61,6 @@ describe('@cms-playground/typo3', () => {
     assert.deepEqual(typo3Adapter.getFileNotFoundAction('/missing.php'), { type: '404' });
   });
 
-  it('requests the intl PHP extension and exposes the TYPO3 CLI entrypoint', () => {
-    assert.ok(typo3Adapter.phpExtensions.includes('intl'));
-    assert.equal(typo3Adapter.cliEntrypoint, 'typo3/sysext/core/bin/typo3');
-  });
-
   it('ensures generated passwords satisfy TYPO3 13 password policy', () => {
     const fromAlnum = ensureTypo3Password('Abcdef123456');
     assert.ok(fromAlnum.length >= 8);

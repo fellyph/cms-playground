@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -478,6 +478,39 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
       assert.equal(methodRes.status, 405);
     } finally {
       await instance.close();
+    }
+  });
+
+  it('drains in-flight PHP requests cleanly on close() without aborting WASM', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-drain-'));
+    try {
+      writeFileSync(
+        join(workDir, 'slow.php'),
+        '<?php usleep(150000); file_put_contents(__DIR__ . "/finished.txt", "done"); echo "done";'
+      );
+
+      const adapter = createBaseAdapter({
+        name: 'test-slow-close',
+        async configure() {
+          return { username: 'admin', password: 'secret' };
+        },
+      });
+
+      const instance = await startPlayground({
+        adapter,
+        site: workDir,
+        port: 0,
+        quiet: true,
+      });
+
+      const pendingFetch = fetch(`${instance.url}/slow.php`).catch(() => null);
+      await new Promise((r) => setTimeout(r, 30));
+      await assert.doesNotReject(() => instance.close());
+      await pendingFetch;
+
+      assert.equal(readFileSync(join(workDir, 'finished.txt'), 'utf8'), 'done');
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
     }
   });
 });

@@ -136,6 +136,10 @@ describe('@cms-playground/core blueprints', () => {
       assert.equal(local.blueprint.steps.length, 1);
       assert.ok(local.baseUrl.startsWith('file://'));
 
+      const arrayPath = join(workDir, 'array.json');
+      writeFileSync(arrayPath, '[]');
+      await assert.rejects(() => loadBlueprint(arrayPath), /expected a JSON object/);
+
       const remote = await loadBlueprint(`${baseUrl}/valid.json`);
       assert.equal(remote.blueprint.landingPage, '/admin/');
       assert.equal(remote.baseUrl, `${baseUrl}/valid.json`);

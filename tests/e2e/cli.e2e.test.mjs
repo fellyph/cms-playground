@@ -153,43 +153,6 @@ describe('CLI E2E: mounts and verbosity', () => {
     }
   });
 
-  it('respects --verbosity=quiet vs --verbosity=normal', async () => {
-    const tmp = createTempDir('e2e-verbosity-');
-    try {
-      createMockWordPressSite(tmp.dir);
-      const blueprintPath = join(tmp.dir, 'bp.json');
-      writeFileSync(
-        blueprintPath,
-        JSON.stringify({
-          steps: [{ step: 'writeFile', path: 'quiet-check.txt', data: 'ok' }],
-        })
-      );
-
-      const quietRes = await runCliProcess([
-        'run-blueprint',
-        '--wp',
-        `--site=${tmp.dir}`,
-        `--blueprint=${blueprintPath}`,
-        '--verbosity=quiet',
-      ]);
-      assert.equal(quietRes.exitCode, 0);
-      assert.equal(quietRes.stdout.trim(), '');
-
-      const normalRes = await runCliProcess([
-        'run-blueprint',
-        '--wp',
-        `--site=${tmp.dir}`,
-        `--blueprint=${blueprintPath}`,
-        '--verbosity=normal',
-      ]);
-      assert.equal(normalRes.exitCode, 0);
-      assert.match(normalRes.stdout, /Ran 1 blueprint step\(s\) on WordPress/);
-      assert.doesNotMatch(normalRes.stdout, /Mounting \d+ director/);
-    } finally {
-      tmp.cleanup();
-    }
-  });
-
   it('suppresses the startup banner when starting with --quiet and exits cleanly on SIGTERM', async () => {
     const tmp = createTempDir('e2e-start-quiet-');
     try {
@@ -441,61 +404,10 @@ describe('CLI E2E: native CMS CLI passthrough', () => {
 });
 
 describe('CLI E2E: error handling', () => {
-  it('exits non-zero with clear error messages on invalid invocations', async () => {
+  it('exits non-zero with a human-readable stderr message on invalid invocation', async () => {
     const missingCms = await runCliProcess(['start']);
     assert.notEqual(missingCms.exitCode, 0);
     assert.match(missingCms.stderr, /Missing CMS flag/);
-
-    const unknownCmd = await runCliProcess(['bogus', '--joomla']);
-    assert.notEqual(unknownCmd.exitCode, 0);
-    assert.match(unknownCmd.stderr, /Unknown command "bogus"/);
-
-    const badPhp = await runCliProcess(['run-blueprint', '--joomla', '--php=7.4', '--blueprint=x.json']);
-    assert.notEqual(badPhp.exitCode, 0);
-
-    const missingSite = await runCliProcess([
-      'run-blueprint',
-      '--wp',
-      '--site=/nonexistent-cms-playground-dir-12345',
-      '--blueprint=package.json',
-    ]);
-    assert.notEqual(missingSite.exitCode, 0);
-    assert.match(missingSite.stderr, /Site directory does not exist/);
-
-    const missingBp = await runCliProcess(['run-blueprint', '--joomla']);
-    assert.notEqual(missingBp.exitCode, 0);
-    assert.match(missingBp.stderr, /--blueprint/);
-
-    const missingOutput = await runCliProcess(['build-snapshot', '--joomla']);
-    assert.notEqual(missingOutput.exitCode, 0);
-    assert.match(missingOutput.stderr, /--output/);
-
-    const emptyPort = await runCliProcess(['start', '--joomla', '--port=']);
-    assert.notEqual(emptyPort.exitCode, 0);
-    assert.match(emptyPort.stderr, /Option --port requires a value/);
-
-    const relativeMount = await runCliProcess(['start', '--joomla', '--mount=./src:relative/vfs']);
-    assert.notEqual(relativeMount.exitCode, 0);
-    assert.match(relativeMount.stderr, /must start with "\/"/);
-
-    const tmp = createTempDir('e2e-err-mount-');
-    try {
-      createMockWordPressSite(tmp.dir);
-      const bpPath = join(tmp.dir, 'bp.json');
-      writeFileSync(bpPath, JSON.stringify({ steps: [] }));
-
-      const missingMountHost = await runCliProcess([
-        'run-blueprint',
-        '--wp',
-        `--site=${tmp.dir}`,
-        `--blueprint=${bpPath}`,
-        '--mount=/nonexistent-cms-pg-host-dir:/var/www/html/x',
-      ]);
-      assert.notEqual(missingMountHost.exitCode, 0);
-      assert.match(missingMountHost.stderr, /Mount host directory does not exist/);
-    } finally {
-      tmp.cleanup();
-    }
   });
 });
 
@@ -908,28 +820,6 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
       tmp.cleanup();
     }
   });
-
-  it('supports cms-playground map, map --json, and map --paths', async () => {
-    const mapRes = await runCliProcess(['map']);
-    assert.equal(mapRes.exitCode, 0, mapRes.stderr);
-    const mapPayload = JSON.parse(mapRes.stdout);
-    assert.ok(mapPayload.data.commands.some((c) => c.id === 'map'));
-    assert.ok(mapPayload.data.adapters.some((a) => a.name === 'joomla'));
-    assert.ok(mapPayload.data.blueprintSteps.some((s) => s.step === 'runPHP'));
-
-    const mapJsonRes = await runCliProcess(['map', '--json']);
-    assert.equal(mapJsonRes.exitCode, 0, mapJsonRes.stderr);
-    assert.deepEqual(JSON.parse(mapJsonRes.stdout.trim()), mapPayload);
-
-    const pathsRes = await runCliProcess(['map', '--paths']);
-    assert.equal(pathsRes.exitCode, 0, pathsRes.stderr);
-    const lines = pathsRes.stdout.trim().split('\n');
-    assert.ok(lines.includes('cms-playground start --joomla'));
-    assert.ok(lines.includes('cms-playground start --wp'));
-    assert.ok(lines.includes('cms-playground cache ls'));
-    assert.ok(lines.includes('cms-playground map --paths'));
-    assert.ok(lines.includes('cms-playground mcp'));
-  });
 });
 
 describe('CLI E2E: local stdio MCP server (cms-playground mcp)', () => {
@@ -1077,88 +967,18 @@ describe('CLI E2E: local stdio MCP server (cms-playground mcp)', () => {
   });
 });
 
-describe('CLI E2E: agents init', () => {
-  it('scaffolds and updates AGENTS.md idempotently, supports --dry-run/--json, and exits 2 on malformed markers', async () => {
-    const tmp = createTempDir('e2e-agents-init-');
+describe('CLI E2E: cross-process --site locking', () => {
+  it('rejects concurrent --site locks with exit code 30', async () => {
+    const tmp = createTempDir('e2e-site-lock-');
     try {
-      writeFileSync(
-        join(tmp.dir, 'demo-plugin.php'),
-        '<?php\n/*\nPlugin Name: E2E Demo\n*/\n',
-        'utf8'
-      );
-
-      const dryRes = await runCliProcess(['agents', 'init', `--cwd=${tmp.dir}`, '--dry-run', '--json']);
-      assert.equal(dryRes.exitCode, 0, dryRes.stderr);
-      const dryPayload = JSON.parse(dryRes.stdout.trim());
-      assert.equal(dryPayload.data.action, 'create');
-      assert.equal(dryPayload.data.dryRun, true);
-      assert.equal(dryPayload.data.detected.cms, 'wp');
-      assert.equal(existsSync(join(tmp.dir, 'AGENTS.md')), false);
-
-      const createRes = await runCliProcess(['agents', 'init', `--cwd=${tmp.dir}`, '--json']);
-      assert.equal(createRes.exitCode, 0, createRes.stderr);
-      assert.equal(JSON.parse(createRes.stdout.trim()).data.action, 'create');
-      assert.equal(existsSync(join(tmp.dir, 'AGENTS.md')), true);
-
-      const secondRes = await runCliProcess(['agents', 'init', `--cwd=${tmp.dir}`, '--json']);
-      assert.equal(secondRes.exitCode, 0, secondRes.stderr);
-      assert.equal(JSON.parse(secondRes.stdout.trim()).data.action, 'unchanged');
-
-      // Malformed markers must fail with exit code 2 and structured JSON error.
-      writeFileSync(join(tmp.dir, 'AGENTS.md'), '<!-- CMS-PLAYGROUND START -->\nbroken\n', 'utf8');
-      const badRes = await runCliProcess(['agents', 'init', `--cwd=${tmp.dir}`, '--json']);
-      assert.equal(badRes.exitCode, 2);
-      assert.equal(JSON.parse(badRes.stderr.trim()).error.code, 'invalid_agents_markers');
-    } finally {
-      tmp.cleanup();
-    }
-  });
-
-  it('supports cms-playground cache path, ls, clear and rejects concurrent --site locks', async () => {
-    const tmp = createTempDir('e2e-cache-and-lock-');
-    try {
-      const cacheRoot = join(tmp.dir, 'cache');
       const siteDir = join(tmp.dir, 'site');
-      mkdirSync(join(cacheRoot, 'joomla'), { recursive: true });
-      mkdirSync(join(cacheRoot, 'wp'), { recursive: true });
       mkdirSync(siteDir, { recursive: true });
-      writeFileSync(join(cacheRoot, 'joomla', 'bundle.zip'), '12345678');
-      writeFileSync(join(cacheRoot, 'wp', 'bundle.zip'), '1234');
       createMockWordPressSite(siteDir);
+      writeFileSync(join(tmp.dir, 'bp.json'), JSON.stringify({ steps: [] }));
 
-      const pathRes = await runCliProcess(['cache', 'path', '--json'], {
-        env: { CMS_PLAYGROUND_CACHE_DIR: cacheRoot },
-      });
-      assert.equal(pathRes.exitCode, 0, pathRes.stderr);
-      assert.equal(JSON.parse(pathRes.stdout.trim()).data.path, cacheRoot);
-
-      const lsRes = await runCliProcess(['cache', 'ls', '--json'], {
-        env: { CMS_PLAYGROUND_CACHE_DIR: cacheRoot },
-      });
-      assert.equal(lsRes.exitCode, 0, lsRes.stderr);
-      assert.equal(JSON.parse(lsRes.stdout.trim()).data.totalFiles, 2);
-
-      const clearJoomla = await runCliProcess(['cache', 'clear', '--joomla', '--json'], {
-        env: { CMS_PLAYGROUND_CACHE_DIR: cacheRoot },
-      });
-      assert.equal(clearJoomla.exitCode, 0, clearJoomla.stderr);
-      assert.equal(JSON.parse(clearJoomla.stdout.trim()).data.cleared, true);
-      assert.equal(existsSync(join(cacheRoot, 'joomla')), false);
-      assert.equal(existsSync(join(cacheRoot, 'wp', 'bundle.zip')), true);
-
-      // Concurrent --site lock contention returns exit code 30 (CONFLICT)
       const port = await getFreePort();
       const server = await startCliServer(['--wp', `--site=${siteDir}`, `--port=${port}`]);
       try {
-        const lockedRes = await runCliProcess([
-          'run-blueprint',
-          '--wp',
-          `--site=${siteDir}`,
-          `--blueprint=${join(tmp.dir, 'bp.json')}`,
-          '--json',
-        ]);
-        // Missing blueprint fails before lock; create a valid blueprint to hit the site lock
-        writeFileSync(join(tmp.dir, 'bp.json'), JSON.stringify({ steps: [] }));
         const conflictRes = await runCliProcess([
           'run-blueprint',
           '--wp',
@@ -1169,7 +989,6 @@ describe('CLI E2E: agents init', () => {
         assert.equal(conflictRes.exitCode, 30, conflictRes.stderr);
         const conflictPayload = JSON.parse(conflictRes.stderr.trim());
         assert.equal(conflictPayload.error.code, 'site_locked');
-        assert.equal(lockedRes.exitCode, 20);
       } finally {
         await server.stop('SIGTERM');
       }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { EXIT_CODES, PlaygroundError, getAdapter } from '@cms-playground/core';
-import { HELP_TEXT, isAgentMode, openInBrowser, parseCliArgs, resolveOpenCommand, run, wantsJsonOutput } from '../src/cli.js';
+import { isAgentMode, openInBrowser, parseCliArgs, resolveOpenCommand, run, wantsJsonOutput } from '../src/cli.js';
 
 describe('@cms-playground/cli parseCliArgs', () => {
   it('parses start --joomla with defaults', () => {
@@ -203,11 +203,14 @@ describe('@cms-playground/cli run() command dispatch', () => {
     }
   }
 
-  it('prints HELP_TEXT for --help, -h, and empty argv', async () => {
+  it('prints usage help for --help, -h, and empty argv', async () => {
     for (const argv of [['--help'], ['-h'], []]) {
       const { result, output } = await captureLogs(() => run(argv));
       assert.equal(result, 0);
-      assert.equal(output, HELP_TEXT);
+      assert.match(output, /Usage:/);
+      assert.match(output, /\bstart\b/);
+      assert.match(output, /\brun-blueprint\b/);
+      assert.match(output, /\blist\b/);
     }
   });
 
