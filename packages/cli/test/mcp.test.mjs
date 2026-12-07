@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import {
+  getAdapter,
+  listAdapters,
+  registerAdapter,
+  runBlueprintHeadless,
+  runCmsCli,
+  startPlayground,
+  unregisterAdapter,
+} from '@cms-playground/core';
 import { MCP_TOOLS, createMcpServer } from '../src/mcp.js';
 import { wantsJsonOutput } from '../src/cli.js';
 
@@ -245,5 +257,115 @@ describe('@cms-playground/cli MCP server', () => {
     // Managed instance must have been cleaned up automatically when stdin ended.
     assert.equal(closedIds.length, 1);
     assert.deepEqual(server.listManagedInstances(), []);
+  });
+
+  it('executes run_cms_cli with instance id against live ephemeral and --site instances', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-mcp-cli-live-'));
+    const siteDir = join(workDir, 'site');
+    const adapterName = 'mcp-live-cli-test';
+
+    const indexPhp = `<?php
+$uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if ($uri === '/write') {
+  file_put_contents(__DIR__ . '/state.txt', 'http-written');
+  echo 'wrote';
+  exit;
+}
+if ($uri === '/read') {
+  echo file_exists(__DIR__ . '/cli.txt') ? file_get_contents(__DIR__ . '/cli.txt') : 'missing';
+  exit;
+}
+echo 'ok';
+`;
+    const cliPhp = `<?php
+$state = file_exists(__DIR__ . '/state.txt') ? file_get_contents(__DIR__ . '/state.txt') : 'none';
+file_put_contents(__DIR__ . '/cli.txt', $state . '|' . ($argv[1] ?? ''));
+echo 'cli:' . $state . '|' . ($argv[1] ?? '');
+`;
+
+    registerAdapter({
+      name: adapterName,
+      label: 'MCP Live CLI Test',
+      defaultPhp: '8.4',
+      supportedPhp: ['8.4'],
+      defaultVersion: '1.0',
+      adminPath: '/admin/',
+      cliEntrypoint: 'cli.php',
+      async resolveBundle() {
+        return { version: '1.0' };
+      },
+      async configure({ php, documentRoot }) {
+        php.writeFile(`${documentRoot}/index.php`, indexPhp);
+        php.writeFile(`${documentRoot}/cli.php`, cliPhp);
+      },
+      getFileNotFoundAction() {
+        return { type: 'internal-redirect', uri: '/index.php' };
+      },
+    });
+
+    const server = createMcpServer({
+      getAdapterImpl: getAdapter,
+      listAdaptersImpl: listAdapters,
+      startPlaygroundImpl: startPlayground,
+      runBlueprintHeadlessImpl: runBlueprintHeadless,
+      runCmsCliImpl: runCmsCli,
+    });
+
+    const callRaw = (id, name, args = {}) =>
+      server.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+
+    try {
+      // 1. Ephemeral instance (no site) shares state with run_cms_cli({ id })
+      const startEph = await callRaw(1, 'start_playground', { cms: adapterName });
+      assert.equal(startEph.result.isError, false, startEph.result.content[0].text);
+      const ephId = JSON.parse(startEph.result.content[0].text).id;
+
+      const writeRes = await callRaw(2, 'fetch_page', { id: ephId, path: '/write' });
+      assert.equal(JSON.parse(writeRes.result.content[0].text).body, 'wrote');
+
+      const ephCliRes = await callRaw(3, 'run_cms_cli', { id: ephId, args: ['sync'] });
+      assert.equal(ephCliRes.result.isError, false, ephCliRes.result.content[0].text);
+      const ephCli = JSON.parse(ephCliRes.result.content[0].text);
+      assert.equal(ephCli.exitCode, 0);
+      assert.equal(ephCli.stdout, 'cli:http-written|sync');
+
+      const readRes = await callRaw(4, 'fetch_page', { id: ephId, path: '/read' });
+      assert.equal(JSON.parse(readRes.result.content[0].text).body, 'http-written|sync');
+
+      // Mismatched cms override with id must error
+      const mismatchRes = await callRaw(5, 'run_cms_cli', { id: ephId, cms: 'joomla', args: ['sync'] });
+      assert.equal(mismatchRes.result.isError, true);
+
+      await callRaw(6, 'stop_playground', { id: ephId });
+
+      // 2. Persistent --site instance must not fail with site_locked
+      mkdirSync(siteDir, { recursive: true });
+      writeFileSync(join(siteDir, 'index.php'), indexPhp);
+      writeFileSync(join(siteDir, 'cli.php'), cliPhp);
+
+      const startSite = await callRaw(7, 'start_playground', { cms: adapterName, site: siteDir });
+      assert.equal(startSite.result.isError, false, startSite.result.content[0].text);
+      const siteId = JSON.parse(startSite.result.content[0].text).id;
+
+      const writeSiteRes = await callRaw(8, 'fetch_page', { id: siteId, path: '/write' });
+      assert.equal(JSON.parse(writeSiteRes.result.content[0].text).body, 'wrote');
+
+      const siteCliRes = await callRaw(9, 'run_cms_cli', { id: siteId, args: ['sync'] });
+      assert.equal(siteCliRes.result.isError, false, siteCliRes.result.content[0].text);
+      const siteCli = JSON.parse(siteCliRes.result.content[0].text);
+      assert.equal(siteCli.exitCode, 0);
+      assert.equal(siteCli.stdout, 'cli:http-written|sync');
+
+      await callRaw(10, 'stop_playground', { id: siteId });
+    } finally {
+      await server.closeAll();
+      unregisterAdapter(adapterName);
+      rmSync(workDir, { recursive: true, force: true });
+    }
   });
 });

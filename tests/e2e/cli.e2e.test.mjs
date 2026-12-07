@@ -873,6 +873,17 @@ describe('CLI E2E: local stdio MCP server (cms-playground mcp)', () => {
         });
         const logs = JSON.parse(logsRes.result.content[0].text);
         assert.ok(logs.lines.length >= 1);
+
+        const cliRes = await sendRequest(6, 'tools/call', {
+          name: 'run_cms_cli',
+          arguments: { id: 'pg_1', args: ['user:list'] },
+        });
+        assert.equal(cliRes.result.isError, false, cliRes.result.content[0].text);
+        const cliPayload = JSON.parse(cliRes.result.content[0].text);
+        assert.equal(cliPayload.exitCode, 0);
+        const parsedStdout = JSON.parse(cliPayload.stdout);
+        assert.equal(parsedStdout.entrypoint, 'cli/joomla.php');
+        assert.deepEqual(parsedStdout.args, ['user:list']);
       } finally {
         // Close stdin without calling stop_playground to verify automatic cleanup.
         child.stdin.end();
