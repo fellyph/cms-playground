@@ -123,45 +123,245 @@ export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack 
   mkdirSync(upperDir, { recursive: true });
   const upperRoot = realpathSync(upperDir);
 
+  const whiteouts = new Set();
+  const opaqueDirs = new Set();
+  const upperPaths = new Set(['']);
+  const lowerStatCache = new Map();
+  const lowerDirCache = new Map();
+  const lowerContentCache = new Map();
+  let cachedContentBytes = 0;
+
+  if (preloadedPack) {
+    for (const [rel, mode, mtimeMs] of preloadedPack.dirs) {
+      lowerStatCache.set(rel, makeSyntheticStat({ mode, size: 64, mtimeMs, isDir: true }));
+    }
+    for (const [rel, mode, size, mtimeMs, offset] of preloadedPack.files) {
+      lowerStatCache.set(rel, makeSyntheticStat({ mode, size, mtimeMs, isDir: false }));
+      const slice = preloadedPack.data.subarray(offset, offset + size);
+      lowerContentCache.set(rel, slice);
+      cachedContentBytes += size;
+    }
+    for (const miss of preloadedPack.misses) {
+      if (!lowerStatCache.has(miss)) {
+        lowerStatCache.set(miss, null);
+      }
+    }
+    for (const [rel, entries] of preloadedPack.dirEntries) {
+      lowerDirCache.set(rel, entries);
+    }
+  }
+
+  function markUpperPath(relPath) {
+    if (!relPath) {
+      return;
+    }
+    upperPaths.add(relPath);
+    for (const anc of ancestorsOf(relPath)) {
+      upperPaths.add(anc);
+    }
+  }
+
+  function joinRel(parentRel, name) {
+    return parentRel ? `${parentRel}/${name}` : name;
+  }
+
+  function isHiddenFromLower(relPath) {
+    if (!relPath) {
+      return false;
+    }
+    if (whiteouts.has(relPath)) {
+      return true;
+    }
+    for (const anc of ancestorsOf(relPath)) {
+      if (whiteouts.has(anc) || opaqueDirs.has(anc)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const isPosixSep = sep === '/';
+
+  function upperHostPath(relPath) {
+    if (!relPath) return upperRoot;
+    return isPosixSep ? `${upperRoot}/${relPath}` : join(upperRoot, relPath);
+  }
+
+  function lowerHostPath(relPath) {
+    if (!relPath) return lowerRoot;
+    return isPosixSep ? `${lowerRoot}/${relPath}` : join(lowerRoot, relPath);
+  }
+
+  function getUpperStat(relPath) {
+    if (!upperPaths.has(relPath)) {
+      return null;
+    }
+    if (relPath && whiteouts.has(relPath)) {
+      return null;
+    }
+    try {
+      return lstatSync(upperHostPath(relPath));
+    } catch {
+      upperPaths.delete(relPath);
+      return null;
+    }
+  }
+
+  function getLowerStatRaw(relPath) {
+    if (lowerStatCache.has(relPath)) {
+      return lowerStatCache.get(relPath);
+    }
+    let stat = null;
+    try {
+      stat = lstatSync(lowerHostPath(relPath));
+    } catch {
+      stat = null;
+    }
+    lowerStatCache.set(relPath, stat);
+    if (recorder) {
+      if (stat === null) {
+        recorder.misses.add(relPath);
+      } else if (stat.isDirectory()) {
+        recorder.dirs.set(relPath, { mode: stat.mode, mtimeMs: Math.trunc(stat.mtimeMs) });
+      }
+    }
+    return stat;
+  }
+
+  function getLowerStat(relPath) {
+    if (isHiddenFromLower(relPath)) {
+      return null;
+    }
+    return getLowerStatRaw(relPath);
+  }
+
+  function resolveEntry(relPath) {
+    const uStat = getUpperStat(relPath);
+    if (uStat) {
+      return { layer: 'upper', hostPath: upperHostPath(relPath), stat: uStat };
+    }
+    const lStat = getLowerStat(relPath);
+    if (lStat) {
+      return { layer: 'lower', hostPath: lowerHostPath(relPath), stat: lStat };
+    }
+    return null;
+  }
+
+  function copyUp(relPath) {
+    const uPath = upperHostPath(relPath);
+    if (!relPath) {
+      return upperRoot;
+    }
+    if (upperPaths.has(relPath) && existsSync(uPath)) {
+      whiteouts.delete(relPath);
+      return uPath;
+    }
+
+    mkdirSync(dirname(uPath), { recursive: true });
+    const lStat = getLowerStat(relPath);
+    if (lStat) {
+      const lPath = lowerHostPath(relPath);
+      if (lStat.isDirectory()) {
+        mkdirSync(uPath, { recursive: true });
+      } else if (lStat.isSymbolicLink()) {
+        symlinkSync(readlinkSync(lPath), uPath);
+      } else {
+        copyFileSync(lPath, uPath);
+        try {
+          chmodSync(uPath, (lStat.mode & 0o777) | 0o600);
+        } catch {}
+      }
+    }
+    markUpperPath(relPath);
+    whiteouts.delete(relPath);
+    return uPath;
+  }
+
+  function copyUpTree(relPath) {
+    const lStat = getLowerStat(relPath);
+    if (!lStat) {
+      return copyUp(relPath);
+    }
+    if (!lStat.isDirectory()) {
+      return copyUp(relPath);
+    }
+    const uPath = upperHostPath(relPath);
+    mkdirSync(uPath, { recursive: true });
+    for (const name of listMergedEntries(relPath)) {
+      copyUpTree(joinRel(relPath, name));
+    }
+    whiteouts.delete(relPath);
+    return uPath;
+  }
+
+  function getLowerEntries(relPath) {
+    if (opaqueDirs.has(relPath) || isHiddenFromLower(relPath)) {
+      return [];
+    }
+    if (lowerDirCache.has(relPath)) {
+      return lowerDirCache.get(relPath);
+    }
+    let entries = [];
+    try {
+      entries = readdirSync(lowerHostPath(relPath));
+    } catch {
+      entries = [];
+    }
+    lowerDirCache.set(relPath, entries);
+    if (recorder) {
+      recorder.dirEntries.set(relPath, entries);
+    }
+    return entries;
+  }
+
+  function listMergedEntries(relPath) {
+    const names = new Set();
+    for (const name of getLowerEntries(relPath)) {
+      const childRel = joinRel(relPath, name);
+      if (!whiteouts.has(childRel)) {
+        names.add(name);
+      }
+    }
+    if (upperPaths.has(relPath)) {
+      try {
+        for (const name of readdirSync(upperHostPath(relPath))) {
+          const childRel = joinRel(relPath, name);
+          if (!whiteouts.has(childRel)) {
+            names.add(name);
+          }
+        }
+      } catch {
+        // Upper dir does not exist yet for this path.
+      }
+    }
+    return Array.from(names);
+  }
+
+  function getLowerContent(relPath, stat) {
+    if (lowerContentCache.has(relPath)) {
+      return lowerContentCache.get(relPath);
+    }
+    if (stat.size > MAX_CACHED_FILE_BYTES) {
+      return null;
+    }
+    const buf = readFileSync(lowerHostPath(relPath));
+    if (recorder && stat.isFile()) {
+      recorder.files.set(relPath, {
+        mode: stat.mode,
+        size: buf.length,
+        mtimeMs: Math.trunc(stat.mtimeMs),
+        buf,
+      });
+    }
+    if (cachedContentBytes + buf.length <= MAX_TOTAL_CACHE_BYTES) {
+      lowerContentCache.set(relPath, buf);
+      cachedContentBytes += buf.length;
+    }
+    return buf;
+  }
+
   return function mountOverlayFs(_php, FS, vfsMountPoint) {
     const NODEFS = FS.filesystems.NODEFS;
-    const whiteouts = new Set();
-    const opaqueDirs = new Set();
-    const upperPaths = new Set(['']);
-    const lowerStatCache = new Map();
-    const lowerDirCache = new Map();
-    const lowerContentCache = new Map();
-    let cachedContentBytes = 0;
-
-    if (preloadedPack) {
-      for (const [rel, mode, mtimeMs] of preloadedPack.dirs) {
-        lowerStatCache.set(rel, makeSyntheticStat({ mode, size: 64, mtimeMs, isDir: true }));
-      }
-      for (const [rel, mode, size, mtimeMs, offset] of preloadedPack.files) {
-        lowerStatCache.set(rel, makeSyntheticStat({ mode, size, mtimeMs, isDir: false }));
-        const slice = preloadedPack.data.subarray(offset, offset + size);
-        lowerContentCache.set(rel, slice);
-        cachedContentBytes += size;
-      }
-      for (const miss of preloadedPack.misses) {
-        if (!lowerStatCache.has(miss)) {
-          lowerStatCache.set(miss, null);
-        }
-      }
-      for (const [rel, entries] of preloadedPack.dirEntries) {
-        lowerDirCache.set(rel, entries);
-      }
-    }
-
-    function markUpperPath(relPath) {
-      if (!relPath) {
-        return;
-      }
-      upperPaths.add(relPath);
-      for (const anc of ancestorsOf(relPath)) {
-        upperPaths.add(anc);
-      }
-    }
 
     function relPathOf(node) {
       if (node._cowRel !== undefined) {
@@ -179,210 +379,11 @@ export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack 
       return rel;
     }
 
-    function joinRel(parentRel, name) {
-      return parentRel ? `${parentRel}/${name}` : name;
-    }
-
-    function isHiddenFromLower(relPath) {
-      if (!relPath) {
-        return false;
-      }
-      if (whiteouts.has(relPath)) {
-        return true;
-      }
-      for (const anc of ancestorsOf(relPath)) {
-        if (whiteouts.has(anc) || opaqueDirs.has(anc)) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    const isPosixSep = sep === '/';
-
-    function upperHostPath(relPath) {
-      if (!relPath) return upperRoot;
-      return isPosixSep ? `${upperRoot}/${relPath}` : join(upperRoot, relPath);
-    }
-
-    function lowerHostPath(relPath) {
-      if (!relPath) return lowerRoot;
-      return isPosixSep ? `${lowerRoot}/${relPath}` : join(lowerRoot, relPath);
-    }
-
-    function getUpperStat(relPath) {
-      if (!upperPaths.has(relPath)) {
-        return null;
-      }
-      if (relPath && whiteouts.has(relPath)) {
-        return null;
-      }
-      try {
-        return lstatSync(upperHostPath(relPath));
-      } catch {
-        upperPaths.delete(relPath);
-        return null;
-      }
-    }
-
-    function getLowerStatRaw(relPath) {
-      if (lowerStatCache.has(relPath)) {
-        return lowerStatCache.get(relPath);
-      }
-      let stat = null;
-      try {
-        stat = lstatSync(lowerHostPath(relPath));
-      } catch {
-        stat = null;
-      }
-      lowerStatCache.set(relPath, stat);
-      if (recorder) {
-        if (stat === null) {
-          recorder.misses.add(relPath);
-        } else if (stat.isDirectory()) {
-          recorder.dirs.set(relPath, { mode: stat.mode, mtimeMs: Math.trunc(stat.mtimeMs) });
-        }
-      }
-      return stat;
-    }
-
-    function getLowerStat(relPath) {
-      if (isHiddenFromLower(relPath)) {
-        return null;
-      }
-      return getLowerStatRaw(relPath);
-    }
-
-    function resolveEntry(relPath) {
-      const uStat = getUpperStat(relPath);
-      if (uStat) {
-        return { layer: 'upper', hostPath: upperHostPath(relPath), stat: uStat };
-      }
-      const lStat = getLowerStat(relPath);
-      if (lStat) {
-        return { layer: 'lower', hostPath: lowerHostPath(relPath), stat: lStat };
-      }
-      return null;
-    }
-
     function toEmscriptenMode(mode) {
       if (NODEFS.isWindows) {
         return mode | ((mode & 292) >> 2);
       }
       return mode;
-    }
-
-    function copyUp(relPath) {
-      const uPath = upperHostPath(relPath);
-      if (!relPath) {
-        return upperRoot;
-      }
-      if (upperPaths.has(relPath) && existsSync(uPath)) {
-        whiteouts.delete(relPath);
-        return uPath;
-      }
-
-      mkdirSync(dirname(uPath), { recursive: true });
-      const lStat = getLowerStat(relPath);
-      if (lStat) {
-        const lPath = lowerHostPath(relPath);
-        if (lStat.isDirectory()) {
-          mkdirSync(uPath, { recursive: true });
-        } else if (lStat.isSymbolicLink()) {
-          symlinkSync(readlinkSync(lPath), uPath);
-        } else {
-          copyFileSync(lPath, uPath);
-          try {
-            chmodSync(uPath, (lStat.mode & 0o777) | 0o600);
-          } catch {}
-        }
-      }
-      markUpperPath(relPath);
-      whiteouts.delete(relPath);
-      return uPath;
-    }
-
-    function copyUpTree(relPath) {
-      const lStat = getLowerStat(relPath);
-      if (!lStat) {
-        return copyUp(relPath);
-      }
-      if (!lStat.isDirectory()) {
-        return copyUp(relPath);
-      }
-      const uPath = upperHostPath(relPath);
-      mkdirSync(uPath, { recursive: true });
-      for (const name of listMergedEntries(relPath)) {
-        copyUpTree(joinRel(relPath, name));
-      }
-      whiteouts.delete(relPath);
-      return uPath;
-    }
-
-    function getLowerEntries(relPath) {
-      if (opaqueDirs.has(relPath) || isHiddenFromLower(relPath)) {
-        return [];
-      }
-      if (lowerDirCache.has(relPath)) {
-        return lowerDirCache.get(relPath);
-      }
-      let entries = [];
-      try {
-        entries = readdirSync(lowerHostPath(relPath));
-      } catch {
-        entries = [];
-      }
-      lowerDirCache.set(relPath, entries);
-      if (recorder) {
-        recorder.dirEntries.set(relPath, entries);
-      }
-      return entries;
-    }
-
-    function listMergedEntries(relPath) {
-      const names = new Set();
-      for (const name of getLowerEntries(relPath)) {
-        const childRel = joinRel(relPath, name);
-        if (!whiteouts.has(childRel)) {
-          names.add(name);
-        }
-      }
-      if (upperPaths.has(relPath)) {
-        try {
-          for (const name of readdirSync(upperHostPath(relPath))) {
-            const childRel = joinRel(relPath, name);
-            if (!whiteouts.has(childRel)) {
-              names.add(name);
-            }
-          }
-        } catch {
-          // Upper dir does not exist yet for this path.
-        }
-      }
-      return Array.from(names);
-    }
-
-    function getLowerContent(relPath, stat) {
-      if (lowerContentCache.has(relPath)) {
-        return lowerContentCache.get(relPath);
-      }
-      if (stat.size > MAX_CACHED_FILE_BYTES) {
-        return null;
-      }
-      const buf = readFileSync(lowerHostPath(relPath));
-      if (recorder && stat.isFile()) {
-        recorder.files.set(relPath, {
-          mode: stat.mode,
-          size: buf.length,
-          mtimeMs: Math.trunc(stat.mtimeMs),
-          buf,
-        });
-      }
-      if (cachedContentBytes + buf.length <= MAX_TOTAL_CACHE_BYTES) {
-        lowerContentCache.set(relPath, buf);
-        cachedContentBytes += buf.length;
-      }
-      return buf;
     }
 
     const OVERLAYFS = {

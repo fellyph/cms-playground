@@ -73,4 +73,72 @@ describe('@cms-playground/core overlay-fs', () => {
       removeDirForce(root);
     }
   });
+
+  it('shares writes and whiteouts across two PHP instances mounting the same overlay handler', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-overlay-shared-'));
+    const lowerDir = join(root, 'lower');
+    const upperDir = join(root, 'upper');
+    mkdirSync(lowerDir, { recursive: true });
+    writeFileSync(join(lowerDir, 'shared.txt'), 'lower');
+    writeFileSync(join(lowerDir, 'drop.txt'), 'drop');
+
+    const handler = createOverlayFsMountHandler(lowerDir, upperDir);
+    const phpA = await bootPhp({ phpVersion: '8.4' });
+    const phpB = await bootPhp({ phpVersion: '8.4' });
+
+    try {
+      await phpA.mount(DOCUMENT_ROOT, handler);
+      phpA.chdir(DOCUMENT_ROOT);
+
+      await runPhpCode(
+        phpA,
+        `
+        file_put_contents('/var/www/html/shared.txt', 'from-a');
+        unlink('/var/www/html/drop.txt');
+        `
+      );
+
+      await phpB.mount(DOCUMENT_ROOT, handler);
+      phpB.chdir(DOCUMENT_ROOT);
+
+      const fromBRes = await runPhpCode(
+        phpB,
+        `
+        $out = [
+          'shared' => file_get_contents('/var/www/html/shared.txt'),
+          'drop_exists' => file_exists('/var/www/html/drop.txt'),
+        ];
+        file_put_contents('/var/www/html/from-b.txt', 'hello-b');
+        file_put_contents('/var/www/html/shared.txt', 'from-b');
+        echo json_encode($out);
+        `
+      );
+      assert.deepEqual(JSON.parse(fromBRes.text), {
+        shared: 'from-a',
+        drop_exists: false,
+      });
+
+      const fromARes = await runPhpCode(
+        phpA,
+        `
+        echo json_encode([
+          'shared' => file_get_contents('/var/www/html/shared.txt'),
+          'from_b' => file_get_contents('/var/www/html/from-b.txt'),
+        ]);
+        `
+      );
+      assert.deepEqual(JSON.parse(fromARes.text), {
+        shared: 'from-b',
+        from_b: 'hello-b',
+      });
+
+      assert.equal(readFileSync(join(lowerDir, 'shared.txt'), 'utf8'), 'lower');
+      assert.equal(existsSync(join(lowerDir, 'drop.txt')), true);
+      assert.equal(existsSync(join(lowerDir, 'from-b.txt')), false);
+    } finally {
+      try { phpA.exit(); } catch {}
+      try { phpB.exit(); } catch {}
+      removeDirForce(root);
+    }
+  });
 });

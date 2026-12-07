@@ -264,4 +264,117 @@ describe('@cms-playground/core server lifecycle and error paths', () => {
       rmSync(workDir, { recursive: true, force: true });
     }
   });
+
+  it('executes instance.runCli against both --site and ephemeral instances (including CoW overlay)', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-inst-cli-'));
+    const siteDir = join(workDir, 'site');
+    const prevCacheDir = process.env.CMS_PLAYGROUND_CACHE_DIR;
+    process.env.CMS_PLAYGROUND_CACHE_DIR = join(workDir, 'cache');
+
+    const indexPhp = `<?php
+$uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if ($uri === '/write') {
+  file_put_contents(__DIR__ . '/state.txt', 'from-http');
+  echo 'wrote';
+  exit;
+}
+if ($uri === '/read') {
+  echo file_exists(__DIR__ . '/cli.txt') ? file_get_contents(__DIR__ . '/cli.txt') : 'missing';
+  exit;
+}
+echo 'ok';
+`;
+    const cliPhp = `<?php
+$state = file_exists(__DIR__ . '/state.txt') ? file_get_contents(__DIR__ . '/state.txt') : 'none';
+file_put_contents(__DIR__ . '/cli.txt', $state . '|' . ($argv[1] ?? ''));
+echo 'cli:' . $state . '|' . ($argv[1] ?? '');
+`;
+
+    try {
+      // 1. Ephemeral instance without prepared cache
+      const ephAdapter = createBaseAdapter({
+        cliEntrypoint: 'cli.php',
+        async configure({ php, documentRoot }) {
+          php.writeFile(`${documentRoot}/index.php`, indexPhp);
+          php.writeFile(`${documentRoot}/cli.php`, cliPhp);
+        },
+      });
+
+      const ephInstance = await startPlayground({ adapter: ephAdapter, port: 0, quiet: true });
+      try {
+        assert.equal(await (await fetch(`${ephInstance.url}/write`)).text(), 'wrote');
+        const cliOut = await ephInstance.runCli(['bump']);
+        assert.equal(cliOut.exitCode, 0);
+        assert.equal(cliOut.stdout, 'cli:from-http|bump');
+        assert.equal(await (await fetch(`${ephInstance.url}/read`)).text(), 'from-http|bump');
+      } finally {
+        await ephInstance.close();
+      }
+
+      // 2. Ephemeral instance with CoW prepared-site overlay
+      const cowAdapter = createBaseAdapter({
+        name: 'test-cow-cli',
+        cliEntrypoint: 'cli.php',
+        resolvePreparedHint() {
+          return { version: '1.0', fingerprint: 'test-cow-v1' };
+        },
+        async configure({ php, documentRoot }) {
+          php.writeFile(`${documentRoot}/index.php`, indexPhp);
+          php.writeFile(`${documentRoot}/cli.php`, cliPhp);
+        },
+        async reconfigurePrepared() {
+          return { username: 'admin', password: 'secret' };
+        },
+      });
+
+      const cowInstance = await startPlayground({ adapter: cowAdapter, port: 0, quiet: true });
+      try {
+        assert.equal(await (await fetch(`${cowInstance.url}/write`)).text(), 'wrote');
+        const cowCliOut = await cowInstance.runCli(['cow']);
+        assert.equal(cowCliOut.exitCode, 0);
+        assert.equal(cowCliOut.stdout, 'cli:from-http|cow');
+        assert.equal(await (await fetch(`${cowInstance.url}/read`)).text(), 'from-http|cow');
+      } finally {
+        await cowInstance.close();
+      }
+
+      // 3. Persistent --site instance (must not trigger site_locked)
+      mkdirSync(siteDir, { recursive: true });
+      writeFileSync(join(siteDir, 'index.php'), indexPhp);
+      writeFileSync(join(siteDir, 'cli.php'), cliPhp);
+
+      const siteAdapter = createBaseAdapter({
+        cliEntrypoint: 'cli.php',
+        async configure() {},
+      });
+      const siteInstance = await startPlayground({ adapter: siteAdapter, site: siteDir, port: 0, quiet: true });
+      try {
+        assert.equal(await (await fetch(`${siteInstance.url}/write`)).text(), 'wrote');
+        const siteCliOut = await siteInstance.runCli(['site']);
+        assert.equal(siteCliOut.exitCode, 0);
+        assert.equal(siteCliOut.stdout, 'cli:from-http|site');
+        assert.equal(await (await fetch(`${siteInstance.url}/read`)).text(), 'from-http|site');
+      } finally {
+        await siteInstance.close();
+      }
+
+      // 4. Adapter without cliEntrypoint rejects with unsupported_operation
+      const noCliInstance = await startPlayground({ adapter: createBaseAdapter(), port: 0, quiet: true });
+      try {
+        await assert.rejects(
+          () => noCliInstance.runCli(['help']),
+          (err) => err.code === 'unsupported_operation'
+        );
+      } finally {
+        await noCliInstance.close();
+      }
+    } finally {
+      if (prevCacheDir === undefined) {
+        delete process.env.CMS_PLAYGROUND_CACHE_DIR;
+      } else {
+        process.env.CMS_PLAYGROUND_CACHE_DIR = prevCacheDir;
+      }
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });
