@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
+  EXIT_CODES,
+  PlaygroundError,
   getAdapter,
   listAdapters,
   registerAdapter,
@@ -367,5 +369,86 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
       unregisterAdapter(adapterName);
       rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  it('preserves PlaygroundError metadata (retryable, recovery, suggestions, pointer) and classifies system errors in tool error responses', async () => {
+    const { deps } = createMockDeps();
+    let startError = null;
+
+    const server = createMcpServer({
+      ...deps,
+      startPlaygroundImpl: async (opts) => {
+        if (startError) {
+          throw startError;
+        }
+        return deps.startPlaygroundImpl(opts);
+      },
+      runBlueprintHeadlessImpl: async () => {
+        throw new PlaygroundError('Blueprint step 1: unknown step "bogus"', {
+          code: 'invalid_blueprint_step',
+          exitCode: EXIT_CODES.VALIDATION,
+          retryable: false,
+          recovery: 'cms-playground docs adapter-steps',
+          suggestions: ['Known steps: runPHP, writeFile'],
+          pointer: '/steps/0/step',
+        });
+      },
+    });
+
+    const callTool = async (id, name, args) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.equal(res.result.isError, true);
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    // 1. Rich PlaygroundError preserves all structured metadata including pointer
+    const bpErr = await callTool(1, 'run_blueprint', { cms: 'joomla', blueprint: './bp.json' });
+    assert.deepEqual(bpErr, {
+      error: 'Blueprint step 1: unknown step "bogus"',
+      code: 'invalid_blueprint_step',
+      retryable: false,
+      recovery: 'cms-playground docs adapter-steps',
+      suggestions: ['Known steps: runPHP, writeFile'],
+      pointer: '/steps/0/step',
+    });
+
+    // 2. Raw EADDRINUSE gets classified with cms recovery command
+    startError = Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' });
+    const portErr = await callTool(2, 'start_playground', { cms: 'joomla' });
+    assert.equal(portErr.code, 'port_in_use');
+    assert.equal(portErr.retryable, false);
+    assert.equal(portErr.recovery, 'cms-playground start --joomla --port=0');
+    assert.ok(Array.isArray(portErr.suggestions) && portErr.suggestions.length > 0);
+    assert.equal(portErr.pointer, undefined);
+
+    // 3. Raw ECONNREFUSED gets classified as retryable network_error
+    startError = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const netErr = await callTool(3, 'start_playground', { cms: 'joomla' });
+    assert.equal(netErr.code, 'network_error');
+    assert.equal(netErr.retryable, true);
+    assert.ok(Array.isArray(netErr.suggestions) && netErr.suggestions.length > 0);
+
+    // 4. MCP validation error for unknown CMS exposes unknown_cms and suggestions
+    startError = null;
+    const cmsErr = await callTool(4, 'start_playground', { cms: 'unknowncms' });
+    assert.equal(cmsErr.code, 'unknown_cms');
+    assert.equal(cmsErr.retryable, false);
+    assert.ok(Array.isArray(cmsErr.suggestions) && cmsErr.suggestions.length > 0);
+
+    // 5. Plain unclassified Error keeps code: "tool_error" with empty recovery/suggestions
+    startError = new Error('unexpected failure');
+    const plainErr = await callTool(5, 'start_playground', { cms: 'joomla' });
+    assert.deepEqual(plainErr, {
+      error: 'unexpected failure',
+      code: 'tool_error',
+      retryable: false,
+      recovery: null,
+      suggestions: [],
+    });
   });
 });
