@@ -1,11 +1,58 @@
 // One-shot HTTP verification command (`cms-playground fetch [path]`) for smoke-testing CMS routes.
 
+import { STATUS_CODES } from 'node:http';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { EXIT_CODES, PlaygroundError, startPlayground } from '@cms-playground/core';
+import { EXIT_CODES, PlaygroundError } from '@cms-playground/core/errors';
+import { startPlayground } from '@cms-playground/core/server';
 
 const PHP_ERROR_REGEX =
   /(?:^|\b)(?:Fatal error|Parse error|Warning|Notice|Deprecated|Uncaught [A-Za-z0-9_\\]+):\s*.+/gm;
+const MAX_REDIRECTS = 10;
+
+function normalizeHeaders(rawHeaders = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    out[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '');
+  }
+  return out;
+}
+
+async function dispatchWithRedirects(instance, initialPath) {
+  const origin = new URL(instance.url);
+  let currentPath = initialPath;
+
+  for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+    const dispatched = await instance.dispatch({
+      url: currentPath,
+      method: 'GET',
+      headers: { host: origin.host },
+    });
+    const headers = normalizeHeaders(dispatched.headers);
+    const isRedirect =
+      [301, 302, 303, 307, 308].includes(dispatched.status) && typeof headers.location === 'string' && headers.location.length > 0;
+
+    if (!isRedirect || hops === MAX_REDIRECTS) {
+      return {
+        status: dispatched.status,
+        statusText: STATUS_CODES[dispatched.status] ?? '',
+        headers,
+        rawBytes: Buffer.from(dispatched.body ?? []),
+      };
+    }
+
+    const nextUrl = new URL(headers.location, `${origin.origin}${currentPath}`);
+    if (nextUrl.origin !== origin.origin) {
+      return {
+        status: dispatched.status,
+        statusText: STATUS_CODES[dispatched.status] ?? '',
+        headers,
+        rawBytes: Buffer.from(dispatched.body ?? []),
+      };
+    }
+    currentPath = `${nextUrl.pathname}${nextUrl.search}`;
+  }
+}
 
 /**
  * Extracts unique PHP warning/fatal/parse/notice/uncaught error lines from response text.
@@ -48,12 +95,15 @@ export async function fetchPlaygroundPage({
       ? (path.startsWith('/') ? path : `/${path}`)
       : '/';
 
+  const useInProcessDispatch = startPlaygroundImpl === startPlayground && fetchImpl === globalThis.fetch;
+
   const instance = await startPlaygroundImpl({
     adapter,
     version,
     phpVersion,
-    port: 0,
+    port: useInProcessDispatch ? 8790 : 0,
     host: '127.0.0.1',
+    ...(useInProcessDispatch ? { listen: false } : {}),
     site,
     mountsBeforeInstall,
     mounts,
@@ -65,14 +115,25 @@ export async function fetchPlaygroundPage({
   });
 
   try {
-    const res = await fetchImpl(`${instance.url}${normalizedPath}`, {
-      method: 'GET',
-    });
+    let status;
+    let statusText;
+    let rawBytes;
+    let headers;
 
-    const rawBytes = Buffer.from(await res.arrayBuffer());
+    if (useInProcessDispatch && typeof instance.dispatch === 'function') {
+      ({ status, statusText, rawBytes, headers } = await dispatchWithRedirects(instance, normalizedPath));
+    } else {
+      const res = await fetchImpl(`${instance.url}${normalizedPath}`, {
+        method: 'GET',
+      });
+      status = res.status;
+      statusText = res.statusText;
+      rawBytes = Buffer.from(await res.arrayBuffer());
+      headers = Object.fromEntries(res.headers.entries());
+    }
+
     const bodyText = rawBytes.toString('utf8');
     const phpErrors = extractPhpErrors(bodyText);
-    const headers = Object.fromEntries(res.headers.entries());
 
     if (outputPath) {
       mkdirSync(dirname(outputPath), { recursive: true });
@@ -84,23 +145,23 @@ export async function fetchPlaygroundPage({
       version: instance.version,
       phpVersion: instance.phpVersion,
       path: normalizedPath,
-      status: res.status,
-      statusText: res.statusText,
+      status,
+      statusText,
       ...(showHeaders ? { headers } : {}),
       bytes: rawBytes.length,
       ...(outputPath ? { output: outputPath } : {}),
       phpErrors,
     };
 
-    if (verifyStatus !== null && res.status !== verifyStatus) {
+    if (verifyStatus !== null && status !== verifyStatus) {
       throw new PlaygroundError(
-        `HTTP status verification failed for ${normalizedPath}: expected ${verifyStatus}, got ${res.status} ${res.statusText}`.trim(),
+        `HTTP status verification failed for ${normalizedPath}: expected ${verifyStatus}, got ${status} ${statusText}`.trim(),
         {
           code: 'fetch_status_mismatch',
           exitCode: EXIT_CODES.UNKNOWN,
           retryable: false,
           suggestions: [
-            `Inspect the route with --headers or --output=./response.html to see why ${normalizedPath} returned HTTP ${res.status}.`,
+            `Inspect the route with --headers or --output=./response.html to see why ${normalizedPath} returned HTTP ${status}.`,
           ],
         }
       );
