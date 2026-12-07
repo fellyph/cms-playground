@@ -622,6 +622,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   }
 
   if (command === 'docs') {
+    await ensureAllBuiltinAdapters();
     const { formatDocsText, loadDocsCatalog, queryDocs } = await import('./docs.js');
     const catalog = loadDocsCatalog();
     const result = queryDocs({ query: options.query, all: options.all }, catalog);
