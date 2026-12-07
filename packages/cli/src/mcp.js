@@ -123,7 +123,10 @@ export const MCP_TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'Optional running instance id (inherits cms, version, php, and site).' },
+        id: {
+          type: 'string',
+          description: 'Optional running instance id (executes directly against the running instance state).',
+        },
         cms: { type: 'string', description: 'CMS adapter name or alias (required if id is not provided).' },
         args: {
           type: 'array',
@@ -407,6 +410,9 @@ export function createMcpServer(deps = {}) {
         if (!Array.isArray(args.args)) {
           throw new Error('Parameter "args" must be an array of strings.');
         }
+        const cliArgs = args.args.map(String);
+        const logs = [];
+
         let adapter;
         let site = args.site ? resolve(baseDir, args.site) : null;
         let version = args.version ?? null;
@@ -414,6 +420,28 @@ export function createMcpServer(deps = {}) {
 
         if (args.id) {
           const entry = requireInstance(args.id);
+          if (args.cms) {
+            const requested = requireAdapter(args.cms);
+            if (requested.name !== entry.cms) {
+              throw new Error(
+                `Instance "${entry.id}" runs "${entry.cms}", not "${requested.name}".`
+              );
+            }
+          }
+
+          if (typeof entry.instance.runCli === 'function') {
+            const result = await entry.instance.runCli(cliArgs);
+            const summary = `CLI ${entry.cms} ${cliArgs.join(' ')} (exit ${result.exitCode})`;
+            appendLog(logs, summary);
+            appendLog(entry.logs, summary);
+            return {
+              exitCode: result.exitCode,
+              stdout: result.stdout ?? '',
+              stderr: result.stderr ?? '',
+              logs,
+            };
+          }
+
           adapter = requireAdapter(args.cms ?? entry.cms);
           site = site ?? entry.site;
           version = version ?? entry.version;
@@ -422,10 +450,9 @@ export function createMcpServer(deps = {}) {
           adapter = requireAdapter(args.cms);
         }
 
-        const logs = [];
         const result = await runCmsCliImpl({
           adapter,
-          args: args.args.map(String),
+          args: cliArgs,
           site,
           version,
           phpVersion,

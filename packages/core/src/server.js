@@ -226,6 +226,7 @@ async function bootSite({
   site = null,
   reset = false,
   stageDir = null,
+  allowCli = false,
   mountsBeforeInstall = [],
   mounts = [],
   autoMount = null,
@@ -331,6 +332,9 @@ async function bootSite({
   let php = null;
   let upperDir = null;
   let stagingDir = null;
+  let ephemeralRootDir = null;
+  let rootHostDir = absSite ?? stageDir ?? null;
+  let rootMountHandler = null;
 
   const releaseAll = () => {
     siteLock?.release();
@@ -342,6 +346,11 @@ async function bootSite({
     if (stagingDir) {
       const dirToClean = stagingDir;
       stagingDir = null;
+      removeDirForce(dirToClean);
+    }
+    if (ephemeralRootDir) {
+      const dirToClean = ephemeralRootDir;
+      ephemeralRootDir = null;
       removeDirForce(dirToClean);
     }
   };
@@ -388,10 +397,19 @@ async function bootSite({
     let bundle = null;
     let info = {};
 
+    const ensureEphemeralRootMounted = async () => {
+      if (!absSite && !stageDir && allowCli && adapter.cliEntrypoint) {
+        ephemeralRootDir = mkdtempSync(join(tmpdir(), `cms-pg-site-${adapter.name}-`));
+        rootHostDir = ephemeralRootDir;
+        await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(ephemeralRootDir));
+      }
+    };
+
     if (preparedHit) {
       debugLog(`Mounting prepared ${adapter.label} ${preparedHit.meta.version} via CoW overlay...`);
       upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
-      await php.mount(DOCUMENT_ROOT, createOverlayFsMountHandler(preparedHit.preparedDir, upperDir, { preloadedPack }));
+      rootMountHandler = createOverlayFsMountHandler(preparedHit.preparedDir, upperDir, { preloadedPack });
+      await php.mount(DOCUMENT_ROOT, rootMountHandler);
       php.chdir(DOCUMENT_ROOT);
       bundle = {
         version: preparedHit.meta.version,
@@ -522,9 +540,10 @@ async function bootSite({
 
         const freshPack = await loadHotPackAsync(committed.preparedDir);
         upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
+        rootMountHandler = createOverlayFsMountHandler(committed.preparedDir, upperDir, { preloadedPack: freshPack });
         await php.mount(
           DOCUMENT_ROOT,
-          createOverlayFsMountHandler(committed.preparedDir, upperDir, { preloadedPack: freshPack })
+          rootMountHandler
         );
         php.chdir(DOCUMENT_ROOT);
         info =
@@ -539,6 +558,7 @@ async function bootSite({
             log: statusLog,
           })) ?? {};
       } else {
+        await ensureEphemeralRootMounted();
         if (bundle.zipBytes) {
           statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
           await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
@@ -564,6 +584,8 @@ async function bootSite({
         const mountHostDir = absSite ?? stageDir;
         if (mountHostDir) {
           await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(mountHostDir));
+        } else {
+          await ensureEphemeralRootMounted();
         }
 
         const cacheDir = getCacheDir(adapter.name);
@@ -659,6 +681,8 @@ async function bootSite({
       loadedBlueprint,
       detectedAutoMount,
       mounts: allMounts,
+      rootHostDir,
+      rootMountHandler,
       effectivePhp: String(effectivePhp),
       effectiveVersion,
       statusLog,
@@ -826,6 +850,7 @@ export async function startPlayground({
       url: boundUrl,
       site,
       reset,
+      allowCli: true,
       mountsBeforeInstall,
       mounts,
       autoMount,
@@ -1025,6 +1050,75 @@ export async function startPlayground({
       }
     };
 
+    const runCli = async (args = []) => {
+      if (!adapter?.cliEntrypoint) {
+        throw new PlaygroundError(
+          `${adapter?.label ?? 'This CMS'} adapter does not define a CLI entrypoint`,
+          {
+            code: 'unsupported_operation',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: ['Use `run-blueprint` with a `runPHP` step instead.'],
+          }
+        );
+      }
+      if (isClosing) {
+        throw new PlaygroundError('Playground instance is shutting down', {
+          code: 'instance_closed',
+          exitCode: EXIT_CODES.CONFLICT,
+        });
+      }
+
+      return await serialized(async () => {
+        if (isClosing) {
+          throw new PlaygroundError('Playground instance is shutting down', {
+            code: 'instance_closed',
+            exitCode: EXIT_CODES.CONFLICT,
+          });
+        }
+
+        const cliPhp = await bootPhp({ phpVersion: effectivePhp, extensions: adapter.phpExtensions });
+        try {
+          if (booted.rootMountHandler) {
+            await cliPhp.mount(DOCUMENT_ROOT, booted.rootMountHandler);
+          } else if (booted.rootHostDir) {
+            const { createNodeFsMountHandler } = await loadPhpWasm();
+            await cliPhp.mount(DOCUMENT_ROOT, createNodeFsMountHandler(booted.rootHostDir));
+          } else {
+            throw new PlaygroundError('Playground instance has no mountable document root for CLI execution', {
+              code: 'unsupported_operation',
+              exitCode: EXIT_CODES.VALIDATION,
+            });
+          }
+
+          cliPhp.chdir(DOCUMENT_ROOT);
+
+          if (booted.mounts.length > 0) {
+            await mountDirectories(cliPhp, booted.mounts);
+          }
+
+          const response = await cliPhp.cli([
+            'php',
+            `${DOCUMENT_ROOT}/${adapter.cliEntrypoint}`,
+            ...args.map(String),
+          ]);
+          const stdout = await response.stdoutText;
+          const stderr = await response.stderrText;
+
+          return {
+            exitCode: await response.exitCode,
+            stdout,
+            stderr,
+            version: bundle?.version ?? effectiveVersion,
+            phpVersion: effectivePhp,
+          };
+        } finally {
+          try {
+            cliPhp.exit();
+          } catch {}
+        }
+      });
+    };
+
     const landingPage = loadedBlueprint?.blueprint?.landingPage ?? adapter.adminPath ?? '/';
 
     return {
@@ -1041,6 +1135,7 @@ export async function startPlayground({
       mounts: booted.mounts,
       php,
       dispatch,
+      runCli,
       publish: triggerPublish,
       close: async () => {
         isClosing = true;
