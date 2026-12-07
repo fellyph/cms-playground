@@ -4,7 +4,14 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { DOCUMENT_ROOT, fetchCachedBytes, phpSingleQuote, runPhpCode, unpackZip } from '@cms-playground/core';
+import {
+  DOCUMENT_ROOT,
+  fetchCachedBytes,
+  fingerprintFiles,
+  phpSingleQuote,
+  runPhpCode,
+  unpackZip,
+} from '@cms-playground/core';
 
 const WP_SQLITE_PLUGIN_URL = 'https://downloads.wordpress.org/plugin/sqlite-database-integration.latest-stable.zip';
 const WP_VERSION_RE = /^(latest|default|[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9.]+)?)$/;
@@ -131,6 +138,56 @@ export const wordpressAdapter = {
   blueprintSteps,
   blueprintStepSchemas,
 
+  async resolvePreparedHint({ version, cacheDir }) {
+    const resolvedVersion = validateWpVersion(version);
+    const wpZipPath = join(cacheDir, `wordpress-${resolvedVersion}.zip`);
+    const sqliteZipPath = join(cacheDir, 'sqlite-database-integration.zip');
+    const fingerprint = fingerprintFiles([wpZipPath, sqliteZipPath]);
+    if (!fingerprint) {
+      return null;
+    }
+    return {
+      version: resolvedVersion,
+      fingerprint,
+      bundleMeta: { version: resolvedVersion },
+    };
+  },
+
+  async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
+    if (url !== preparedUrl) {
+      const configPath = `${documentRoot}/wp-config.php`;
+      if (php.fileExists(configPath)) {
+        let wpConfig = php.readFileAsText(configPath);
+        const urlLit = phpSingleQuote(url);
+        wpConfig = wpConfig
+          .replace(/define\(\s*['"]WP_HOME['"]\s*,\s*[^)]+\);/, () => `define('WP_HOME', ${urlLit});`)
+          .replace(/define\(\s*['"]WP_SITEURL['"]\s*,\s*[^)]+\);/, () => `define('WP_SITEURL', ${urlLit});`);
+        php.writeFile(configPath, wpConfig);
+      }
+    }
+
+    if (!preparedCredentials?.password) {
+      const dbPath = `${documentRoot}/wp-content/database/.ht.sqlite`;
+      if (php.fileExists(dbPath)) {
+        await runPhpCode(
+          php,
+          `
+          $db = new PDO('sqlite:' . ${phpSingleQuote(dbPath)});
+          $stmt = $db->prepare("UPDATE wp_options SET option_value = ? WHERE option_name IN ('siteurl', 'home')");
+          $stmt->execute([${phpSingleQuote(url)}]);
+          $uStmt = $db->prepare("UPDATE wp_users SET user_pass = ? WHERE user_login = 'admin'");
+          $uStmt->execute([md5(${phpSingleQuote(password)})]);
+          `
+        );
+      }
+    }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin',
+      password: preparedCredentials?.password ?? password,
+    };
+  },
+
   async resolveBundle({ version, cacheDir, log }) {
     const resolvedVersion = validateWpVersion(version);
     const wpZipUrl = wpDownloadUrl(resolvedVersion);
@@ -236,6 +293,7 @@ ${salts}
 define('WP_HOME', ${phpSingleQuote(url)});
 define('WP_SITEURL', ${phpSingleQuote(url)});
 define('WP_DEBUG', false);
+define('DISABLE_WP_CRON', true);
 $table_prefix = 'wp_';
 if (!defined('ABSPATH')) {
     define('ABSPATH', __DIR__ . '/');
