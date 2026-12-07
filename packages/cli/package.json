@@ -1,6 +1,6 @@
 {
   "name": "@cms-playground/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Run Joomla, WordPress, Drupal, TYPO3, and Kirby locally in WebAssembly with zero setup",
   "license": "GPL-2.0-or-later",
   "type": "module",
@@ -33,11 +33,11 @@
     ".": "./src/cli.js"
   },
   "dependencies": {
-    "@cms-playground/core": "0.2.0",
-    "@cms-playground/joomla": "0.2.0",
-    "@cms-playground/wordpress": "0.2.0",
-    "@cms-playground/drupal": "0.2.0",
-    "@cms-playground/typo3": "0.2.0",
-    "@cms-playground/kirby": "0.2.0"
+    "@cms-playground/core": "0.3.0",
+    "@cms-playground/joomla": "0.3.0",
+    "@cms-playground/wordpress": "0.3.0",
+    "@cms-playground/drupal": "0.3.0",
+    "@cms-playground/typo3": "0.3.0",
+    "@cms-playground/kirby": "0.3.0"
   }
 }

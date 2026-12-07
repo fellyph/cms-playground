@@ -7,6 +7,9 @@
   "workspaces": [
     "packages/*"
   ],
+  "overrides": {
+    "ws": "^8.23.1"
+  },
   "scripts": {
     "build:docs-index": "node scripts/build-docs-index.mjs",
     "build:site": "node scripts/build-site.mjs",

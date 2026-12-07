@@ -1,6 +1,6 @@
 {
   "name": "@cms-playground/typo3",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "TYPO3 CMS adapter for @cms-playground (SQLite-backed PHP-WASM)",
   "license": "GPL-2.0-or-later",
   "type": "module",
@@ -27,6 +27,6 @@
     ".": "./src/index.js"
   },
   "dependencies": {
-    "@cms-playground/core": "0.2.0"
+    "@cms-playground/core": "0.3.0"
   }
 }
