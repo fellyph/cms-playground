@@ -1097,7 +1097,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     }
 
     if (options.failOnError && result.errors?.length > 0) {
-      return EXIT_CODES.ERROR;
+      return EXIT_CODES.UNKNOWN;
     }
 
     return EXIT_CODES.OK;
