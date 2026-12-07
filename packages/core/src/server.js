@@ -13,22 +13,36 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { PHPRequestHandler } from '@php-wasm/universal';
-import { createNodeFsMountHandler } from '@php-wasm/node';
 import { loadBlueprint, runBlueprint } from './blueprints.js';
 import { getCacheDir } from './cache.js';
 import { EXIT_CODES, PlaygroundError } from './errors.js';
+import { createOverlayFsMountHandler, removeDirForce } from './overlay-fs.js';
+import {
+  commitPreparedSite,
+  createPreparedStagingDir,
+  findPreparedSite,
+  loadHotPackAsync,
+  writeHotPack,
+} from './prepared-cache.js';
 import {
   DOCUMENT_ROOT,
   bootPhp,
   createRequestQueue,
+  loadPhpWasm,
   mountDirectories,
   packZip,
   randomPassword,
   runPhpCode,
   unpackZip,
 } from './runtime.js';
-import { exportStaticSite, getPublisher, listPublishers } from './static/index.js';
+
+let staticModulePromise = null;
+function loadStaticModule() {
+  if (!staticModulePromise) {
+    staticModulePromise = import('./static/index.js');
+  }
+  return staticModulePromise;
+}
 
 const SITE_LOCK_FILE = '.cms-playground.lock';
 const SITE_MARKER_FILE = '.cms-playground-site.json';
@@ -315,6 +329,22 @@ async function bootSite({
 
   const siteLock = absSite ? acquireSiteLock(absSite, adapter.name) : null;
   let php = null;
+  let upperDir = null;
+  let stagingDir = null;
+
+  const releaseAll = () => {
+    siteLock?.release();
+    if (upperDir) {
+      const dirToClean = upperDir;
+      upperDir = null;
+      removeDirForce(dirToClean);
+    }
+    if (stagingDir) {
+      const dirToClean = stagingDir;
+      stagingDir = null;
+      removeDirForce(dirToClean);
+    }
+  };
 
   try {
     if (absSite && reset) {
@@ -322,46 +352,248 @@ async function bootSite({
       clearSiteContentsExceptLock(absSite);
     }
 
+    const canUsePreparedCache =
+      !absSite &&
+      !reset &&
+      !stageDir &&
+      mountsBeforeInstall.length === 0 &&
+      typeof adapter.reconfigurePrepared === 'function' &&
+      typeof adapter.resolvePreparedHint === 'function' &&
+      process.env.CMS_PLAYGROUND_DISABLE_PREPARED_CACHE !== '1';
+
     statusLog(`Booting PHP ${effectivePhp} (WebAssembly)...`);
-    php = await bootPhp({ phpVersion: String(effectivePhp), extensions: adapter.phpExtensions });
+    const cacheDirForPrepared = canUsePreparedCache ? getCacheDir(adapter.name) : null;
+    const preparedHint = canUsePreparedCache
+      ? await Promise.resolve(adapter.resolvePreparedHint({ version: effectiveVersion, cacheDir: cacheDirForPrepared })).catch(() => null)
+      : null;
+
+    const preparedHit =
+      canUsePreparedCache && preparedHint
+        ? findPreparedSite({
+            cacheDir: cacheDirForPrepared,
+            cms: adapter.name,
+            version: preparedHint.version,
+            phpVersion: String(effectivePhp),
+            fingerprint: preparedHint.fingerprint,
+          })
+        : null;
+
+    const [{ PHPRequestHandler, createNodeFsMountHandler }, bootedPhp, preloadedPack] = await Promise.all([
+      loadPhpWasm(),
+      bootPhp({ phpVersion: String(effectivePhp), extensions: adapter.phpExtensions }),
+      preparedHit ? loadHotPackAsync(preparedHit.preparedDir) : Promise.resolve(null),
+    ]);
+    php = bootedPhp;
 
     let bundle = null;
+    let info = {};
 
-    if (absSite && !reset) {
-      statusLog(`Mounting local site ${absSite}...`);
-      await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(absSite));
+    if (preparedHit) {
+      debugLog(`Mounting prepared ${adapter.label} ${preparedHit.meta.version} via CoW overlay...`);
+      upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
+      await php.mount(DOCUMENT_ROOT, createOverlayFsMountHandler(preparedHit.preparedDir, upperDir, { preloadedPack }));
+      php.chdir(DOCUMENT_ROOT);
+      bundle = {
+        version: preparedHit.meta.version,
+        ...(preparedHit.meta.bundleMeta ?? {}),
+      };
+      statusLog(`Configuring ${adapter.label}...`);
+      info =
+        (await adapter.reconfigurePrepared({
+          php,
+          documentRoot: DOCUMENT_ROOT,
+          url,
+          preparedUrl: preparedHit.meta.preparedUrl ?? 'http://127.0.0.1:8790',
+          password: preparedHit.meta.credentials?.password ?? password,
+          preparedCredentials: preparedHit.meta.credentials ?? null,
+          bundle,
+          log: statusLog,
+        })) ?? {};
+    } else if (canUsePreparedCache) {
+      bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir: cacheDirForPrepared, log: statusLog });
+      const freshHint = await Promise.resolve(
+        adapter.resolvePreparedHint({ version: bundle.version ?? effectiveVersion, cacheDir: cacheDirForPrepared })
+      ).catch(() => null);
+
+      if (freshHint?.fingerprint) {
+        stagingDir = createPreparedStagingDir(cacheDirForPrepared);
+        const unmountStaging = await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(stagingDir));
+
+        if (bundle.zipBytes) {
+          statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
+          await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
+        }
+
+        php.chdir(DOCUMENT_ROOT);
+        statusLog(`Configuring ${adapter.label}...`);
+        const preparedUrl = 'http://127.0.0.1:8790';
+        const preparedPassword = randomPassword();
+        const preparedInfo =
+          (await adapter.configure({
+            php,
+            documentRoot: DOCUMENT_ROOT,
+            url: preparedUrl,
+            password: preparedPassword,
+            site: null,
+            bundle,
+            log: statusLog,
+          })) ?? {};
+
+        // Pre-warm compiled CMS caches (DI containers, Twig/Fluid templates, autoloader maps) once.
+        try {
+          const warmupHandler = new PHPRequestHandler({
+            php,
+            documentRoot: DOCUMENT_ROOT,
+            absoluteUrl: preparedUrl,
+            cookieStore: false,
+            getFileNotFoundAction: (relativePath) => adapter.getFileNotFoundAction(relativePath),
+          });
+          await warmupHandler.request({
+            url: adapter.warmupPath ?? '/',
+            method: 'GET',
+            headers: { host: '127.0.0.1:8790' },
+          });
+        } catch {
+          // Best-effort warmup; never fail prepared-site build.
+        }
+
+        php.chdir('/');
+        if (typeof unmountStaging === 'function') {
+          await unmountStaging();
+        }
+
+        const preparedCredentials = {
+          username: preparedInfo.username ?? 'admin',
+          password: preparedInfo.password ?? preparedPassword,
+        };
+
+        const committed = commitPreparedSite({
+          stagingDir,
+          cacheDir: cacheDirForPrepared,
+          cms: adapter.name,
+          version: freshHint.version,
+          phpVersion: String(effectivePhp),
+          fingerprint: freshHint.fingerprint,
+          bundleMeta: freshHint.bundleMeta ?? {},
+          preparedUrl,
+          credentials: preparedCredentials,
+        });
+        stagingDir = null;
+
+        // Record hot lower-layer files from one clean request into `.cms-playground-hot.pack`.
+        const recordUpperDir = mkdtempSync(join(tmpdir(), `cms-pg-pack-${adapter.name}-`));
+        try {
+          const recorder = {
+            dirs: new Map(),
+            files: new Map(),
+            misses: new Set(),
+            dirEntries: new Map(),
+          };
+          const unmountRec = await php.mount(
+            DOCUMENT_ROOT,
+            createOverlayFsMountHandler(committed.preparedDir, recordUpperDir, { recorder })
+          );
+          php.chdir(DOCUMENT_ROOT);
+          const recHandler = new PHPRequestHandler({
+            php,
+            documentRoot: DOCUMENT_ROOT,
+            absoluteUrl: 'http://127.0.0.1:8790',
+            cookieStore: false,
+            getFileNotFoundAction: (relativePath) => adapter.getFileNotFoundAction(relativePath),
+          });
+          await recHandler.request({
+            url: adapter.warmupPath ?? '/',
+            method: 'GET',
+            headers: { host: '127.0.0.1:8790' },
+          });
+          php.chdir('/');
+          if (typeof unmountRec === 'function') {
+            await unmountRec();
+          }
+          writeHotPack(committed.preparedDir, recorder);
+        } catch {
+          // Best-effort hot-pack generation.
+          try {
+            php.chdir('/');
+          } catch {}
+        } finally {
+          removeDirForce(recordUpperDir);
+        }
+
+        const freshPack = await loadHotPackAsync(committed.preparedDir);
+        upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
+        await php.mount(
+          DOCUMENT_ROOT,
+          createOverlayFsMountHandler(committed.preparedDir, upperDir, { preloadedPack: freshPack })
+        );
+        php.chdir(DOCUMENT_ROOT);
+        info =
+          (await adapter.reconfigurePrepared({
+            php,
+            documentRoot: DOCUMENT_ROOT,
+            url,
+            preparedUrl: committed.meta.preparedUrl ?? preparedUrl,
+            password: committed.meta.credentials?.password ?? preparedCredentials.password,
+            preparedCredentials: committed.meta.credentials ?? preparedCredentials,
+            bundle,
+            log: statusLog,
+          })) ?? {};
+      } else {
+        if (bundle.zipBytes) {
+          statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
+          await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
+        }
+        php.chdir(DOCUMENT_ROOT);
+        statusLog(`Configuring ${adapter.label}...`);
+        info =
+          (await adapter.configure({
+            php,
+            documentRoot: DOCUMENT_ROOT,
+            url,
+            password,
+            site: null,
+            bundle,
+            log: statusLog,
+          })) ?? {};
+      }
     } else {
-      const mountHostDir = absSite ?? stageDir;
-      if (mountHostDir) {
-        await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(mountHostDir));
+      if (absSite && !reset) {
+        statusLog(`Mounting local site ${absSite}...`);
+        await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(absSite));
+      } else {
+        const mountHostDir = absSite ?? stageDir;
+        if (mountHostDir) {
+          await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(mountHostDir));
+        }
+
+        const cacheDir = getCacheDir(adapter.name);
+        bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir, log: statusLog });
+
+        if (bundle.zipBytes) {
+          statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
+          await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
+        }
       }
 
-      const cacheDir = getCacheDir(adapter.name);
-      bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir, log: statusLog });
+      php.chdir(DOCUMENT_ROOT);
 
-      if (bundle.zipBytes) {
-        statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
-        await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
+      if (mountsBeforeInstall.length > 0) {
+        debugLog(`Mounting ${mountsBeforeInstall.length} pre-install director${mountsBeforeInstall.length === 1 ? 'y' : 'ies'}...`);
+        await mountDirectories(php, mountsBeforeInstall);
       }
+
+      statusLog(`Configuring ${adapter.label}...`);
+      info =
+        (await adapter.configure({
+          php,
+          documentRoot: DOCUMENT_ROOT,
+          url,
+          password,
+          site: reset ? null : absSite,
+          bundle,
+          log: statusLog,
+        })) ?? {};
     }
-
-    php.chdir(DOCUMENT_ROOT);
-
-    if (mountsBeforeInstall.length > 0) {
-      debugLog(`Mounting ${mountsBeforeInstall.length} pre-install director${mountsBeforeInstall.length === 1 ? 'y' : 'ies'}...`);
-      await mountDirectories(php, mountsBeforeInstall);
-    }
-
-    statusLog(`Configuring ${adapter.label}...`);
-    const info = (await adapter.configure({
-      php,
-      documentRoot: DOCUMENT_ROOT,
-      url,
-      password,
-      site: reset ? null : absSite,
-      bundle,
-      log: statusLog,
-    })) ?? {};
 
     if (absSite && reset) {
       writeFileSync(
@@ -431,13 +663,13 @@ async function bootSite({
       effectiveVersion,
       statusLog,
       debugLog,
-      releaseSiteLock: () => siteLock?.release(),
+      releaseSiteLock: releaseAll,
     };
   } catch (error) {
     try {
       php?.exit();
     } catch {}
-    siteLock?.release();
+    releaseAll();
     throw error;
   }
 }
@@ -449,7 +681,8 @@ function closeHttpServer(server) {
   });
 }
 
-function resolvePublisherOrThrow(targetName) {
+async function resolvePublisherOrThrow(targetName) {
+  const { getPublisher, listPublishers } = await loadStaticModule();
   const name = targetName ?? 'local';
   const publisher = getPublisher(name);
 
@@ -514,6 +747,7 @@ export async function startPlayground({
   phpVersion = null,
   port = 8790,
   host = '127.0.0.1',
+  listen = true,
   site = null,
   reset = false,
   mountsBeforeInstall = [],
@@ -540,44 +774,47 @@ export async function startPlayground({
       }
     : null;
 
-  const publisher = publishConfig ? resolvePublisherOrThrow(publishConfig.target) : null;
+  const publisher = publishConfig ? await resolvePublisherOrThrow(publishConfig.target) : null;
 
   let handleRequest = null;
+  let server = null;
 
-  const server = http.createServer((request, response) => {
-    if (!handleRequest) {
-      response.statusCode = 503;
-      response.end(request.method === 'HEAD' ? undefined : 'Playground is starting...');
-      return;
-    }
+  if (listen) {
+    server = http.createServer((request, response) => {
+      if (!handleRequest) {
+        response.statusCode = 503;
+        response.end(request.method === 'HEAD' ? undefined : 'Playground is starting...');
+        return;
+      }
 
-    return handleRequest(request, response);
-  });
-
-  try {
-    await new Promise((resolveListen, rejectListen) => {
-      server.once('error', rejectListen);
-      server.listen(port, host, () => {
-        server.off('error', rejectListen);
-        resolveListen();
-      });
+      return handleRequest(request, response);
     });
-  } catch (error) {
-    if (error?.code === 'EADDRINUSE') {
-      const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
-      throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
-        code: 'port_in_use',
-        exitCode: EXIT_CODES.CONFLICT,
-        retryable: false,
-        recovery: `cms-playground start ${cmsFlag} --port=0`,
-        suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
-        cause: error,
+
+    try {
+      await new Promise((resolveListen, rejectListen) => {
+        server.once('error', rejectListen);
+        server.listen(port, host, () => {
+          server.off('error', rejectListen);
+          resolveListen();
+        });
       });
+    } catch (error) {
+      if (error?.code === 'EADDRINUSE') {
+        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+        throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
+          code: 'port_in_use',
+          exitCode: EXIT_CODES.CONFLICT,
+          retryable: false,
+          recovery: `cms-playground start ${cmsFlag} --port=0`,
+          suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
+          cause: error,
+        });
+      }
+      throw error;
     }
-    throw error;
   }
 
-  const boundPort = server.address()?.port ?? port;
+  const boundPort = server ? (server.address()?.port ?? port) : (port || 8790);
   const boundUrl = `http://${host}:${boundPort}`;
 
   let booted;
@@ -598,7 +835,9 @@ export async function startPlayground({
       log,
     });
   } catch (error) {
-    await closeHttpServer(server);
+    if (server) {
+      await closeHttpServer(server);
+    }
     throw error;
   }
 
@@ -645,6 +884,7 @@ export async function startPlayground({
 
       publishInProgress = true;
       try {
+        const { exportStaticSite } = await loadStaticModule();
         const exported = await exportStaticSite({
           dispatch,
           adapter,
@@ -800,10 +1040,13 @@ export async function startPlayground({
       phpVersion: effectivePhp,
       mounts: booted.mounts,
       php,
+      dispatch,
       publish: triggerPublish,
       close: async () => {
         isClosing = true;
-        await closeHttpServer(server);
+        if (server) {
+          await closeHttpServer(server);
+        }
         await serialized(() => {}).catch(() => {});
         try {
           php.exit();
@@ -816,7 +1059,9 @@ export async function startPlayground({
       php.exit();
     } catch {}
     booted.releaseSiteLock?.();
-    await closeHttpServer(server);
+    if (server) {
+      await closeHttpServer(server);
+    }
     throw error;
   }
 }
@@ -974,7 +1219,7 @@ export async function publishStatic({
   quiet = false,
   log = (msg) => console.log(msg),
 }) {
-  const publisher = resolvePublisherOrThrow(target);
+  const publisher = await resolvePublisherOrThrow(target);
 
   const booted = await bootSite({
     adapter,
@@ -1003,6 +1248,7 @@ export async function publishStatic({
       serialized,
     });
 
+    const { exportStaticSite } = await loadStaticModule();
     const exported = await exportStaticSite({
       dispatch,
       adapter,
@@ -1128,6 +1374,7 @@ export async function runCmsCli({
     const php = await bootPhp({ phpVersion: effectivePhp, extensions: adapter.phpExtensions });
 
     try {
+      const { createNodeFsMountHandler } = await loadPhpWasm();
       await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(hostSiteDir));
       php.chdir(DOCUMENT_ROOT);
 
