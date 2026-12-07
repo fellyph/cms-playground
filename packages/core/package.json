@@ -24,7 +24,12 @@
   },
   "homepage": "https://github.com/fellyph/cms-playground#readme",
   "exports": {
-    ".": "./src/index.js"
+    ".": "./src/index.js",
+    "./adapter": "./src/adapter.js",
+    "./cache": "./src/cache.js",
+    "./errors": "./src/errors.js",
+    "./runtime": "./src/runtime.js",
+    "./server": "./src/server.js"
   },
   "dependencies": {
     "@php-wasm/node": "3.1.62",
