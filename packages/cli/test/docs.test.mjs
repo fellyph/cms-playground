@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -16,6 +17,7 @@ import { buildDocsIndex } from '../../../scripts/build-docs-index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const BUNDLED_INDEX = join(ROOT, 'packages/cli/docs-index.json');
+const CLI_BIN = join(ROOT, 'packages/cli/bin/cms-playground.mjs');
 
 async function captureConsoleLog(fn) {
   const lines = [];
@@ -103,5 +105,48 @@ describe('@cms-playground/cli docs command', () => {
 
     const cliMap = buildCliMap();
     assert.ok(cliMap.commands.some((c) => c.id === 'docs'));
+  });
+
+  it('loads all 5 built-in CMS adapters in docs adapter-steps via the lazy CLI binary', () => {
+    const cleanEnv = { ...process.env, CMS_PLAYGROUND_AGENT: '', CI: '' };
+    const textOut = execFileSync(process.execPath, [CLI_BIN, 'docs', 'adapter-steps'], {
+      encoding: 'utf8',
+      env: cleanEnv,
+    });
+
+    for (const token of [
+      '## Core Steps',
+      '## Joomla (--joomla)',
+      '## WordPress (--wp)',
+      '## Drupal (--drupal)',
+      '## TYPO3 (--typo3)',
+      '## Kirby (--kirby)',
+      'setGlobalConfig',
+      'setSiteOption',
+      'setFrontPage',
+      'setSiteTitle',
+    ]) {
+      assert.ok(textOut.includes(token), `docs adapter-steps output missing "${token}"`);
+    }
+
+    const jsonOut = execFileSync(process.execPath, [CLI_BIN, 'docs', 'adapter-steps', '--json'], {
+      encoding: 'utf8',
+      env: cleanEnv,
+    });
+    const parsed = JSON.parse(jsonOut);
+    assert.equal(parsed.data.mode, 'exact');
+    assert.equal(parsed.data.topic.slug, 'adapter-steps');
+    for (const heading of [
+      'Joomla (--joomla)',
+      'WordPress (--wp)',
+      'Drupal (--drupal)',
+      'TYPO3 (--typo3)',
+      'Kirby (--kirby)',
+    ]) {
+      assert.ok(
+        parsed.data.topic.headings.includes(heading),
+        `docs adapter-steps --json missing heading "${heading}"`
+      );
+    }
   });
 });
