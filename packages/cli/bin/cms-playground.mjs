@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-import { EXIT_CODES, PlaygroundError, classifyError, toErrorPayload } from '@cms-playground/core';
-import { run, wantsJsonOutput } from '../src/cli.js';
+import { run, wantsJsonOutput } from '../src/runner.js';
 
 const argv = process.argv.slice(2);
 const jsonMode = wantsJsonOutput(argv, process.env);
@@ -18,7 +17,8 @@ function flushAndExit(code) {
   process.stderr.write('', done);
 }
 
-const onCancel = (signal) => {
+const onCancel = async (signal) => {
+  const { EXIT_CODES, PlaygroundError, toErrorPayload } = await import('@cms-playground/core');
   const err = new PlaygroundError(`Command cancelled by ${signal}`, {
     code: 'cancelled',
     exitCode: EXIT_CODES.CANCELLED,
@@ -50,6 +50,7 @@ try {
   process.off('SIGINT', onCancel);
   process.off('SIGTERM', onCancel);
 
+  const { classifyError, toErrorPayload } = await import('@cms-playground/core');
   const classified = classifyError(error);
 
   if (jsonMode) {

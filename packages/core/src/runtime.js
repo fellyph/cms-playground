@@ -2,14 +2,38 @@
 
 import { randomBytes, randomInt } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { PHP, ProcessIdAllocator } from '@php-wasm/universal';
-import { createNodeFsMountHandler, loadNodeRuntime } from '@php-wasm/node';
+import { enableCompileCache } from 'node:module';
+import { join, resolve } from 'node:path';
+import { resolveCacheRoot } from './cache.js';
 import { EXIT_CODES, PlaygroundError } from './errors.js';
 
 export const DOCUMENT_ROOT = '/var/www/html';
 
-const processIds = new ProcessIdAllocator();
+let phpWasmPromise = null;
+let processIds = null;
+
+export function loadPhpWasm() {
+  if (!phpWasmPromise) {
+    try {
+      enableCompileCache?.(join(resolveCacheRoot(), '.v8-compile-cache'));
+    } catch {
+      // Best-effort V8 bytecode cache for @php-wasm (~1 MB JS).
+    }
+    phpWasmPromise = Promise.all([
+      import('@php-wasm/universal'),
+      import('@php-wasm/node'),
+    ]).then(([universal, node]) => {
+      processIds = new universal.ProcessIdAllocator();
+      return {
+        PHP: universal.PHP,
+        PHPRequestHandler: universal.PHPRequestHandler,
+        createNodeFsMountHandler: node.createNodeFsMountHandler,
+        loadNodeRuntime: node.loadNodeRuntime,
+      };
+    });
+  }
+  return phpWasmPromise;
+}
 
 /**
  * Serializes async tasks so a single PHP-WASM instance never handles overlapping requests.
@@ -43,6 +67,7 @@ export function randomPassword(length = 12) {
  * Boots a @php-wasm/node PHP instance and releases its claimed process ID on exit or failure.
  */
 export async function bootPhp({ phpVersion = '8.4', extensions = [] } = {}) {
+  const { PHP, loadNodeRuntime } = await loadPhpWasm();
   const processId = processIds.claim();
   let released = false;
   const releaseProcessId = () => {
@@ -243,6 +268,10 @@ export async function moveDirectoryContents(php, srcDir, dstDir = DOCUMENT_ROOT,
  * Each mount entry is { hostPath, vfsPath }.
  */
 export async function mountDirectories(php, mounts = []) {
+  if (mounts.length === 0) {
+    return;
+  }
+  const { createNodeFsMountHandler } = await loadPhpWasm();
   for (const { hostPath, vfsPath } of mounts) {
     const absHost = resolve(hostPath);
 

@@ -6,6 +6,7 @@ import { basename, join, resolve } from 'node:path';
 import {
   DOCUMENT_ROOT,
   fetchCachedBytes,
+  fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
   runPhpCode,
@@ -258,6 +259,41 @@ export const drupalAdapter = {
       optionalFields: ['type', 'body', 'status', 'promote', 'setFrontPage'],
       description: 'Create a Drupal node entity (auto-creating the content type and body field if needed)',
     },
+  },
+
+  async resolvePreparedHint({ version, cacheDir }) {
+    const resolvedVersion = validateDrupalVersion(version);
+    const zipPath = join(cacheDir, `drupal-${resolvedVersion}.zip`);
+    const fingerprint = fingerprintFiles([zipPath]);
+    if (!fingerprint) {
+      return null;
+    }
+    return {
+      version: resolvedVersion,
+      fingerprint,
+      bundleMeta: { version: resolvedVersion },
+    };
+  },
+
+  async reconfigurePrepared({ php, documentRoot, password, preparedCredentials }) {
+    if (!preparedCredentials?.password) {
+      const dbPath = `${documentRoot}/sites/default/files/.ht.sqlite`;
+      if (php.fileExists(dbPath)) {
+        await runPhpCode(
+          php,
+          `
+          $db = new PDO('sqlite:' . ${phpSingleQuote(dbPath)});
+          $stmt = $db->prepare('UPDATE users_field_data SET pass = ? WHERE uid = 1');
+          $stmt->execute([password_hash(${phpSingleQuote(password)}, PASSWORD_BCRYPT, ['cost' => 4])]);
+          `
+        );
+      }
+    }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin',
+      password: preparedCredentials?.password ?? password,
+    };
   },
 
   async resolveBundle({ version, cacheDir, log }) {

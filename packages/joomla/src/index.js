@@ -8,6 +8,7 @@ import {
   DEFAULT_FETCH_TIMEOUT_MS,
   DOCUMENT_ROOT,
   fetchCachedBytes,
+  fingerprintFiles,
   phpSingleQuote,
   runPhpCode,
 } from '@cms-playground/core';
@@ -334,6 +335,62 @@ const blueprintStepSchemas = Object.freeze({
   }),
 });
 
+const VERSIONS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function resolveVersionsManifest(baseUrl, cacheDir, requestedVersion) {
+  const cacheFile = join(cacheDir, 'versions.json');
+  let cached = null;
+
+  if (existsSync(cacheFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cacheFile, 'utf8'));
+      if (parsed && parsed.baseUrl === baseUrl && parsed.versions && typeof parsed.versions === 'object') {
+        cached = parsed;
+      }
+    } catch {
+      // Ignore corrupt cache file and refetch.
+    }
+  }
+
+  const isFresh = cached && Date.now() - Number(cached.fetchedAt || 0) < VERSIONS_CACHE_TTL_MS;
+  if (isFresh) {
+    try {
+      matchJoomlaVersion(requestedVersion, cached.versions);
+      return cached.versions;
+    } catch {
+      // Requested version not in cached manifest; fall through to network fetch.
+    }
+  }
+
+  const versionsUrl = new URL('joomla/versions.json', baseUrl).href;
+  try {
+    const versionsResponse = await fetch(versionsUrl, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
+    });
+
+    if (!versionsResponse.ok) {
+      throw new Error(`Cannot fetch Joomla versions list (${versionsUrl}): HTTP ${versionsResponse.status}`);
+    }
+
+    const versionsManifest = await versionsResponse.json();
+    try {
+      mkdirSync(cacheDir, { recursive: true });
+      const tmp = `${cacheFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ baseUrl, fetchedAt: Date.now(), versions: versionsManifest }), 'utf8');
+      renameSync(tmp, cacheFile);
+    } catch {
+      // Best-effort cache write.
+    }
+    return versionsManifest;
+  } catch (error) {
+    if (cached) {
+      return cached.versions;
+    }
+    throw error;
+  }
+}
+
 export const joomlaAdapter = {
   name: 'joomla',
   label: 'Joomla',
@@ -349,19 +406,86 @@ export const joomlaAdapter = {
   blueprintSteps,
   blueprintStepSchemas,
 
-  async resolveBundle({ version, cacheDir, log }) {
+  async resolvePreparedHint({ version, cacheDir }) {
     const baseUrl = playgroundBaseUrl();
-    const versionsUrl = new URL('joomla/versions.json', baseUrl).href;
-    const versionsResponse = await fetch(versionsUrl, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
-    });
+    const cacheFile = join(cacheDir, 'versions.json');
+    if (!existsSync(cacheFile)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(cacheFile, 'utf8'));
+      if (!parsed || parsed.baseUrl !== baseUrl || !parsed.versions || typeof parsed.versions !== 'object') {
+        return null;
+      }
+      if (Date.now() - Number(parsed.fetchedAt || 0) >= VERSIONS_CACHE_TTL_MS) {
+        return null;
+      }
+      const resolvedVersion = matchJoomlaVersion(version, parsed.versions);
+      const zipPath = join(cacheDir, resolvedVersion, 'site.zip');
+      const fingerprint = fingerprintFiles([zipPath]);
+      if (!fingerprint) {
+        return null;
+      }
+      return {
+        version: resolvedVersion,
+        fingerprint,
+        bundleMeta: {
+          version: resolvedVersion,
+          baseUrl,
+          mediaBaseUrl: new URL(`joomla/${resolvedVersion}/`, baseUrl).href,
+        },
+      };
+    } catch {
+      return null;
+    }
+  },
 
-    if (!versionsResponse.ok) {
-      throw new Error(`Cannot fetch Joomla versions list (${versionsUrl}): HTTP ${versionsResponse.status}`);
+  async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
+    let config = null;
+    if (url !== preparedUrl) {
+      const configPath = `${documentRoot}/configuration.php`;
+      config = php.readFileAsText(configPath);
+      const updates = {
+        live_site: url,
+        tmp_path: `${documentRoot}/tmp`,
+        log_path: `${documentRoot}/administrator/logs`,
+      };
+      for (const [key, value] of Object.entries(updates)) {
+        const escaped = phpSingleQuote(value);
+        const re = new RegExp(`public \\$${key} = [^;]*;`);
+        config = config.replace(re, () => `public $${key} = ${escaped};`);
+      }
+      php.writeFile(configPath, config);
     }
 
-    const versionsManifest = await versionsResponse.json();
+    if (!preparedCredentials?.password && php.fileExists(`${documentRoot}/data/joomla.sqlite`)) {
+      if (config === null) {
+        config = php.readFileAsText(`${documentRoot}/configuration.php`);
+      }
+      const dbprefixMatch = config.match(/public\s+\$dbprefix\s*=\s*['"]([^'"]+)['"]\s*;/);
+      const dbprefix = dbprefixMatch ? dbprefixMatch[1] : 'jos_';
+      if (!/^[a-zA-Z0-9_]+$/.test(dbprefix)) {
+        throw new Error(`Invalid Joomla $dbprefix: ${dbprefix}`);
+      }
+      await runPhpCode(
+        php,
+        `
+        $db = new PDO('sqlite:' . ${phpSingleQuote(`${documentRoot}/data/joomla.sqlite`)});
+        $stmt = $db->prepare('UPDATE "' . ${phpSingleQuote(dbprefix)} . 'users" SET password = ? WHERE username = \\'admin\\'');
+        $stmt->execute([password_hash(${phpSingleQuote(password)}, PASSWORD_BCRYPT, ['cost' => 4])]);
+        `
+      );
+    }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin',
+      password: preparedCredentials?.password ?? password,
+    };
+  },
+
+  async resolveBundle({ version, cacheDir, log }) {
+    const baseUrl = playgroundBaseUrl();
+    const versionsManifest = await resolveVersionsManifest(baseUrl, cacheDir, version);
     const resolvedVersion = matchJoomlaVersion(version, versionsManifest);
     const zipUrl = new URL(`joomla/${resolvedVersion}/site.zip`, baseUrl).href;
     const zipPath = join(cacheDir, resolvedVersion, 'site.zip');

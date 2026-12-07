@@ -6,6 +6,7 @@ import { basename, join, resolve } from 'node:path';
 import {
   DOCUMENT_ROOT,
   fetchCachedBytes,
+  fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
   runPhpCode,
@@ -371,6 +372,7 @@ export const typo3Adapter = {
   phpExtensions: ['intl'],
   defaultVersion: '13',
   adminPath: '/typo3',
+  warmupPath: '/typo3/login',
   staticExport: {
     exclude: ['/typo3'],
   },
@@ -402,6 +404,63 @@ export const typo3Adapter = {
       optionalFields: ['bodytext', 'pid', 'ctype', 'colPos'],
       description: 'Insert a TYPO3 content element into the tt_content table',
     },
+  },
+
+  async resolvePreparedHint({ version, cacheDir }) {
+    const resolvedVersion = validateTypo3Version(version);
+    const zipPath = join(cacheDir, `typo3-${resolvedVersion}.zip`);
+    const fingerprint = fingerprintFiles([zipPath]);
+    if (!fingerprint) {
+      return null;
+    }
+    return {
+      version: resolvedVersion,
+      fingerprint,
+      bundleMeta: { version: resolvedVersion },
+    };
+  },
+
+  async reconfigurePrepared({ php, documentRoot, url, password, preparedCredentials }) {
+    const effectivePassword = preparedCredentials?.password ?? ensureTypo3Password(password);
+    const host = new URL(url).hostname;
+    const isDefaultHost = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+
+    if (!isDefaultHost || !preparedCredentials?.password) {
+      await runPhpCode(
+        php,
+        `
+        $root = ${phpSingleQuote(documentRoot)};
+        $settingsFile = null;
+        $settings = null;
+        foreach ([$root . '/typo3conf/system/settings.php', $root . '/config/system/settings.php'] as $file) {
+            if (is_file($file)) {
+                $settingsFile = $file;
+                $settings = require $file;
+                break;
+            }
+        }
+        if (${isDefaultHost ? 'false' : 'true'} && is_array($settings) && $settingsFile !== null) {
+            $hosts = array_unique(['localhost', '127.0.0.1', '[::1]', ${phpSingleQuote(host)}]);
+            $trusted = array_map(static fn ($name) => preg_quote($name, '/'), $hosts);
+            $settings['SYS']['trustedHostsPattern'] = '(?:' . implode('|', $trusted) . ')(?::[0-9]+)?';
+            file_put_contents($settingsFile, "<?php\\nreturn " . var_export($settings, true) . ";\\n");
+        }
+        if (${preparedCredentials?.password ? 'false' : 'true'}) {
+            $dbPath = is_array($settings) ? ($settings['DB']['Connections']['Default']['path'] ?? null) : null;
+            if (is_string($dbPath) && $dbPath !== '' && is_file($dbPath)) {
+                $db = new PDO('sqlite:' . $dbPath);
+                $stmt = $db->prepare("UPDATE be_users SET password = ? WHERE username = 'admin' AND deleted = 0");
+                $stmt->execute([password_hash(${phpSingleQuote(effectivePassword)}, PASSWORD_BCRYPT, ['cost' => 4])]);
+            }
+        }
+        `
+      );
+    }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin',
+      password: effectivePassword,
+    };
   },
 
   async resolveBundle({ version, cacheDir, log }) {
