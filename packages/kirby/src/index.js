@@ -6,6 +6,7 @@ import { basename, join, resolve } from 'node:path';
 import {
   DOCUMENT_ROOT,
   fetchCachedBytes,
+  fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
   runPhpCode,
@@ -120,6 +121,64 @@ export const kirbyAdapter = {
       optionalFields: ['title', 'template', 'content'],
       description: 'Create a flat-file Kirby page',
     },
+  },
+
+  async resolvePreparedHint({ version, cacheDir }) {
+    const resolvedVersion = validateKirbyVersion(version);
+    const zipPath = join(cacheDir, `kirby-starterkit-${resolvedVersion}.zip`);
+    const fingerprint = fingerprintFiles([zipPath]);
+    if (!fingerprint) {
+      return null;
+    }
+    return {
+      version: resolvedVersion,
+      fingerprint,
+      bundleMeta: { version: resolvedVersion },
+    };
+  },
+
+  async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
+    const cleanUrl = url.replace(/\/+$/, '');
+    const cleanPrepared = (preparedUrl ?? '').replace(/\/+$/, '');
+
+    if (cleanUrl !== cleanPrepared) {
+      const configPath = `${documentRoot}/site/config/config.php`;
+      if (php.fileExists(configPath)) {
+        const current = php.readFileAsText(configPath);
+        const urlLit = phpSingleQuote(cleanUrl);
+        if (/'url'\s*=>\s*'[^']*'/.test(current)) {
+          php.writeFile(configPath, current.replace(/'url'\s*=>\s*'[^']*'/, () => `'url' => ${urlLit}`));
+        } else {
+          await runPhpCode(
+            php,
+            `
+            $configFile = ${phpSingleQuote(configPath)};
+            $config = require $configFile;
+            if (!is_array($config)) { $config = []; }
+            $config['url'] = ${urlLit};
+            file_put_contents($configFile, "<?php\\nreturn " . var_export($config, true) . ";\\n");
+            `
+          );
+        }
+      }
+    }
+
+    if (!preparedCredentials?.password) {
+      await runPhpCode(
+        php,
+        `
+        $hash = password_hash(${phpSingleQuote(password)}, PASSWORD_BCRYPT, ['cost' => 4]);
+        foreach (glob(${phpSingleQuote(`${documentRoot}/site/accounts/*/.htpasswd`)}) ?: [] as $htpasswd) {
+            file_put_contents($htpasswd, $hash);
+        }
+        `
+      );
+    }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin@example.com',
+      password: preparedCredentials?.password ?? password,
+    };
   },
 
   async resolveBundle({ version, cacheDir, log }) {
