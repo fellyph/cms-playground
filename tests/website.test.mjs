@@ -28,9 +28,25 @@ test('buildSite outputs complete static bundle with .nojekyll and CLI version', 
 
     const html = await fs.readFile(path.join(tmpDir, 'index.html'), 'utf8');
     assert.match(html, new RegExp(`PHP-WASM CLI v${result.version.replaceAll('.', '\\.')}`));
-    assert.match(html, /npx @cms-playground\/cli start --joomla/);
-    assert.match(html, /npx @cms-playground\/cli start --wp/);
-    assert.match(html, /AGENTS\.md/);
+    for (const token of [
+      'npx @cms-playground/cli start --joomla',
+      'npx @cms-playground/cli start --wp',
+      '--drupal',
+      '--typo3',
+      '--kirby',
+      'setup agent',
+      'publish-static',
+      'fetch',
+      'mcp',
+      'AGENTS.md',
+    ]) {
+      assert.ok(html.includes(token), `built website/index.html missing "${token}"`);
+    }
+
+    const appJs = await fs.readFile(path.join(tmpDir, 'app.js'), 'utf8');
+    for (const token of ['joomla', 'wp', 'drupal', 'typo3', 'kirby', 'setup agent']) {
+      assert.ok(appJs.includes(token), `built website/app.js missing "${token}"`);
+    }
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

@@ -534,7 +534,7 @@ main {
 /* Quick command strip */
 .quick-command {
   margin-block-start: 2.5rem;
-  max-inline-size: 760px;
+  max-inline-size: 900px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -563,6 +563,7 @@ main {
 
 .quick-command-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   margin-inline-start: auto;
@@ -570,8 +571,10 @@ main {
 
 .cms-mini-toggle {
   display: inline-flex;
+  flex-wrap: wrap;
+  row-gap: 0.2rem;
   padding: 0.2rem;
-  border-radius: 999px;
+  border-radius: 1rem;
   border: 1px solid var(--border);
   background-color: rgba(255, 255, 255, 0.04);
 }
@@ -813,10 +816,28 @@ main {
   border: 1px solid rgba(100, 149, 255, 0.35);
 }
 
+.cms-badge-drupal {
+  background-color: rgba(41, 197, 246, 0.16);
+  color: #62d6fb;
+  border: 1px solid rgba(41, 197, 246, 0.36);
+}
+
+.cms-badge-typo3 {
+  background-color: rgba(255, 135, 0, 0.18);
+  color: #ffae52;
+  border: 1px solid rgba(255, 135, 0, 0.38);
+}
+
+.cms-badge-kirby {
+  background-color: rgba(250, 204, 21, 0.15);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.36);
+}
+
 .cms-badge-multi {
-  background-color: rgba(41, 197, 246, 0.14);
-  color: var(--drupal-cyan);
-  border: 1px solid rgba(41, 197, 246, 0.34);
+  background-color: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+  border: 1px solid rgba(167, 139, 250, 0.36);
 }
 
 .prompt-tag {
@@ -1048,7 +1069,7 @@ main {
 
 .choice-row {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 0.55rem;
 }
 
@@ -1432,5 +1453,6 @@ main {
   .filter-pill.is-active,
   .output-tab.is-active {
     outline: 2px solid Highlight;
+    border-color: Highlight;
   }
 }
