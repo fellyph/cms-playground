@@ -49,6 +49,27 @@ describe('@cms-playground/cli setup-agent', () => {
 
     const content = readFileSync(skillPath, 'utf8');
     assert.match(content, /^---\r?\n[\s\S]*name:\s*cms-playground[\s\S]*description:\s*".+"[\s\S]*---/);
+
+    for (const token of [
+      '--joomla',
+      '--wp',
+      '--drupal',
+      '--typo3',
+      '--kirby',
+      'fetch',
+      'map',
+      'docs',
+      'cache',
+      'publish-static',
+      'agents init',
+      'mcp',
+      '--json',
+      '--cwd',
+      '--reset',
+      'CMS_PLAYGROUND_AGENT=1',
+    ]) {
+      assert.ok(content.includes(token), `bundled SKILL.md missing "${token}"`);
+    }
   });
 
   it('rejects unknown agent selectors', () => {

@@ -7,12 +7,12 @@
     <title>@cms-playground — Local CMS Sandboxes for AI Agents</title>
     <meta
       name="description"
-      content="Run Joomla and WordPress locally in WebAssembly with zero server or database setup. Copy-pasteable agent prompts, interactive CLI &amp; Blueprint builder, and drop-in AGENTS.md rules."
+      content="Run Joomla, WordPress, Drupal, TYPO3, and Kirby locally in WebAssembly with zero server or database setup. Copy-pasteable agent prompts, interactive CLI &amp; Blueprint builder, setup agent, and MCP tools."
     />
     <meta property="og:title" content="@cms-playground — Local CMS Sandboxes for AI Agents" />
     <meta
       property="og:description"
-      content="Boot disposable Joomla and WordPress instances in PHP-WASM in one command. Built for coding agents, Blueprints, and zero-setup local testing."
+      content="Boot disposable Joomla, WordPress, Drupal, TYPO3, and Kirby instances in PHP-WASM in one command. Built for coding agents, Blueprints, static publishing, and MCP."
     />
     <meta property="og:type" content="website" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
@@ -33,7 +33,7 @@
     <!-- Top Launch Announcement Bar -->
     <div class="announcement-bar">
       <div class="announcement-inner">
-        <span class="announcement-lead">PHP-WASM CLI v0.1</span>
+        <span class="announcement-lead">PHP-WASM CLI v0.3.0</span>
         <span class="announcement-sep" aria-hidden="true">·</span>
         <a
           class="announcement-link"
@@ -41,7 +41,7 @@
           target="_blank"
           rel="noopener noreferrer"
         >
-          Boot Joomla &amp; WordPress locally with zero PHP, MySQL, or Docker setup →
+          Boot Joomla, WordPress, Drupal, TYPO3, and Kirby locally with zero PHP or Docker setup →
         </a>
       </div>
     </div>
@@ -133,9 +133,9 @@
             </h1>
 
             <p class="hero-lead">
-              Give your coding agent a disposable Joomla or WordPress site in one command. Mount extensions,
-              run Blueprints headlessly, verify live HTTP responses, and export portable <code>.zip</code>
-              snapshots—without installing PHP, Apache, or MySQL.
+              Give your coding agent a disposable Joomla, WordPress, Drupal, TYPO3, or Kirby site in one command.
+              Auto-mount code, verify routes with <code>fetch</code>, run Blueprints headlessly, publish static
+              bundles, and connect over MCP without PHP, Apache, or MySQL.
             </p>
 
             <div class="hero-actions">
@@ -170,6 +170,30 @@
                   >
                     WordPress
                   </button>
+                  <button
+                    type="button"
+                    class="mini-toggle-btn"
+                    data-hero-cmd="npx @cms-playground/cli start --drupal --auto-mount"
+                    aria-pressed="false"
+                  >
+                    Drupal
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-toggle-btn"
+                    data-hero-cmd="npx @cms-playground/cli start --typo3 --auto-mount"
+                    aria-pressed="false"
+                  >
+                    TYPO3
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-toggle-btn"
+                    data-hero-cmd="npx @cms-playground/cli start --kirby --auto-mount"
+                    aria-pressed="false"
+                  >
+                    Kirby
+                  </button>
                 </div>
                 <button
                   type="button"
@@ -190,21 +214,21 @@
               <h2 class="section-title" id="why-heading">Why @cms-playground for agents</h2>
               <div class="editorial-copy">
                 <p>
-                  Coding agents are great at writing Joomla extensions, WordPress plugins, and themes—until
-                  they need a live CMS to actually test what they wrote. Docker stacks are slow to boot, local
-                  PHP versions drift, and shared databases leak state between runs.
+                  Coding agents write Joomla extensions, WordPress plugins, Drupal modules, TYPO3 extensions, and
+                  Kirby sites fast, then stall when they need a live runtime to verify their output. Docker stacks
+                  take minutes to boot, local PHP versions drift, and shared databases leak state across runs.
                 </p>
                 <p>
-                  <code>@cms-playground</code> runs real PHP inside WebAssembly via <code>@php-wasm/node</code>
-                  with SQLite out of the box. Your agent runs a single terminal command, gets a clean local URL
-                  and admin credentials, verifies its changes against a real runtime, and throws the sandbox
-                  away when done.
+                  <code>@cms-playground</code> runs PHP inside WebAssembly via <code>@php-wasm/node</code> with
+                  SQLite or flat-file storage out of the box. Install the bundled skill and MCP server once with
+                  <code>setup agent</code>, then let your agent boot sandboxes, call <code>fetch</code>, inspect
+                  structured JSON receipts, and throw the instance away when finished.
                 </p>
                 <p>
-                  Every workflow is scriptable. Use <code>--auto-mount</code> to detect and activate the
-                  project in the current directory, <code>run-blueprint</code> to execute declarative JSON
-                  setup headlessly in CI, or <code>build-snapshot</code> to package the configured site into a
-                  portable <code>.zip</code> archive.
+                  Every workflow works from a terminal or MCP client. Use <code>--auto-mount</code> to detect and
+                  activate your project, <code>run-blueprint</code> to apply declarative JSON in CI,
+                  <code>build-snapshot</code> for portable <code>.zip</code> archives, or <code>publish-static</code>
+                  to crawl and export static output.
                 </p>
               </div>
             </div>
@@ -222,11 +246,10 @@
                     />
                   </svg>
                 </div>
-                <h3>Zero-setup PHP-WASM</h3>
+                <h3>Five CMSs in PHP-WASM</h3>
                 <p>
-                  Boots Joomla (<code>5.4</code>, <code>6.2</code>) and WordPress (<code>6.7+</code>) on PHP
-                  <code>7.4</code>–<code>8.5</code>. Bundles cache locally in
-                  <code>~/.cache/cms-playground</code> for instant repeat runs.
+                  Boots Joomla, WordPress, Drupal, TYPO3, and Kirby on PHP <code>7.4</code>–<code>8.5</code>.
+                  Bundles and prepared sites cache locally in <code>~/.cache/cms-playground</code> for fast repeat runs.
                 </p>
               </article>
 
@@ -248,10 +271,10 @@
                     />
                   </svg>
                 </div>
-                <h3>Auto-mount &amp; verify</h3>
+                <h3>Auto-mount &amp; one-shot fetch</h3>
                 <p>
-                  Pass <code>--auto-mount</code> to detect Joomla XML manifests or WordPress plugin/theme
-                  headers, mount them via <code>NODEFS</code>, and run discovery or activation automatically.
+                  Pass <code>--auto-mount</code> to detect manifests across all five CMSs, then run
+                  <code>fetch</code> with <code>--verify-status=200</code> and <code>--fail-on-php-error</code>.
                 </p>
               </article>
 
@@ -275,11 +298,11 @@
                     />
                   </svg>
                 </div>
-                <h3>Headless Blueprints &amp; CLI</h3>
+                <h3>MCP, offline docs &amp; static export</h3>
                 <p>
-                  Chain <code>runPHP</code>, <code>writeFile</code>, <code>runSql</code>,
-                  <code>setSiteOption</code>, or forward directly to <code>cli/joomla.php</code> with
-                  <code>cms-playground cli --joomla -- user:list</code>.
+                  Configure clients with <code>setup agent</code> and <code>mcp</code>, inspect commands with
+                  <code>map --json</code> and <code>docs</code>, forward native CLIs (<code>joomla</code>,
+                  <code>typo3</code>), or export sites with <code>publish-static</code>.
                 </p>
               </article>
             </div>
@@ -293,8 +316,8 @@
               <div>
                 <h2 class="section-title" id="prompts-heading">Copy-pasteable agent prompts</h2>
                 <p class="section-subtitle">
-                  Paste any prompt directly into Claude Code, Cursor, Codex, Antigravity, or Gemini CLI.
-                  Each one tells your agent the exact <code>@cms-playground</code> command and verification step.
+                  Paste any prompt into Claude Code, Cursor, Codex, VS Code, Antigravity, or Gemini CLI. Each prompt
+                  gives your agent the exact <code>@cms-playground</code> command and verification step.
                 </p>
               </div>
 
@@ -308,11 +331,23 @@
                 <button type="button" class="filter-pill" data-prompt-filter="wp" aria-pressed="false">
                   WordPress
                 </button>
+                <button type="button" class="filter-pill" data-prompt-filter="drupal" aria-pressed="false">
+                  Drupal
+                </button>
+                <button type="button" class="filter-pill" data-prompt-filter="typo3" aria-pressed="false">
+                  TYPO3
+                </button>
+                <button type="button" class="filter-pill" data-prompt-filter="kirby" aria-pressed="false">
+                  Kirby
+                </button>
+                <button type="button" class="filter-pill" data-prompt-filter="agent" aria-pressed="false">
+                  Setup &amp; MCP
+                </button>
               </div>
             </div>
 
             <div class="prompt-list" id="prompt-list">
-              <!-- Prompt 1 -->
+              <!-- Prompt 1: Joomla -->
               <article class="prompt-card" data-cms="joomla">
                 <div class="prompt-card-top">
                   <div class="prompt-meta">
@@ -322,15 +357,16 @@
                   <button
                     type="button"
                     class="btn-copy-prompt"
-                    data-copy-text="Start a disposable Joomla sandbox using `npx @cms-playground/cli start --joomla --auto-mount --port=8790`. Confirm our local extension installs cleanly, request the homepage and `/administrator/`, verify HTTP 200 with no PHP fatal errors, and report the live URL and credentials."
+                    data-copy-text="Start a disposable Joomla sandbox using `npx @cms-playground/cli start --joomla --auto-mount --port=0 --json`. Confirm our local extension installs cleanly, verify `/` and `/administrator/` return HTTP 200 with zero PHP fatal errors using `fetch`, and report the URL and credentials."
                   >
                     Copy prompt
                   </button>
                 </div>
                 <p class="prompt-text">
-                  “Start a disposable Joomla sandbox using <code>npx @cms-playground/cli start --joomla --auto-mount --port=8790</code>.
-                  Confirm our local extension installs cleanly, request the homepage and <code>/administrator/</code>,
-                  verify HTTP 200 with no PHP fatal errors, and report the live URL and credentials.”
+                  “Start a disposable Joomla sandbox using
+                  <code>npx @cms-playground/cli start --joomla --auto-mount --port=0 --json</code>. Confirm our local
+                  extension installs cleanly, verify <code>/</code> and <code>/administrator/</code> return HTTP 200
+                  with zero PHP fatal errors using <code>fetch</code>, and report the URL and credentials.”
                 </p>
                 <details class="prompt-details">
                   <summary>Inspect underlying CLI command</summary>
@@ -341,19 +377,19 @@
                         <button
                           type="button"
                           class="code-copy-btn"
-                          data-copy-text="npx @cms-playground/cli start --joomla --auto-mount --port=8790"
+                          data-copy-text="npx @cms-playground/cli start --joomla --auto-mount --port=0 --json"
                           aria-label="Copy Bash command"
                         >
                           Copy
                         </button>
                       </div>
-                      <pre><code>npx @cms-playground/cli start --joomla --auto-mount --port=8790</code></pre>
+                      <pre><code>npx @cms-playground/cli start --joomla --auto-mount --port=0 --json</code></pre>
                     </div>
                   </div>
                 </details>
               </article>
 
-              <!-- Prompt 2 -->
+              <!-- Prompt 2: WordPress -->
               <article class="prompt-card" data-cms="wp">
                 <div class="prompt-card-top">
                   <div class="prompt-meta">
@@ -363,15 +399,16 @@
                   <button
                     type="button"
                     class="btn-copy-prompt"
-                    data-copy-text="Boot a local WordPress 6.7 playground on PHP 8.4 with our current directory mounted via `npx @cms-playground/cli start --wp=6.7 --php=8.4 --auto-mount --port=8791`. Verify the plugin or theme activates without warnings, check the rendered HTML, and summarize any PHP notices."
+                    data-copy-text="Run `npx @cms-playground/cli fetch / --wp=6.7 --php=8.4 --auto-mount --verify-status=200 --fail-on-php-error --json` to boot WordPress, activate our plugin or theme, and verify `/` renders with HTTP 200 and zero PHP errors."
                   >
                     Copy prompt
                   </button>
                 </div>
                 <p class="prompt-text">
-                  “Boot a local WordPress 6.7 playground on PHP 8.4 with our current directory mounted via
-                  <code>npx @cms-playground/cli start --wp=6.7 --php=8.4 --auto-mount --port=8791</code>. Verify the
-                  plugin or theme activates without warnings, check the rendered HTML, and summarize any PHP notices.”
+                  “Run
+                  <code>npx @cms-playground/cli fetch / --wp=6.7 --php=8.4 --auto-mount --verify-status=200 --fail-on-php-error --json</code>
+                  to boot WordPress, activate our plugin or theme, and verify <code>/</code> renders with HTTP 200 and
+                  zero PHP errors.”
                 </p>
                 <details class="prompt-details">
                   <summary>Inspect underlying CLI command</summary>
@@ -382,38 +419,203 @@
                         <button
                           type="button"
                           class="code-copy-btn"
-                          data-copy-text="npx @cms-playground/cli start --wp=6.7 --php=8.4 --auto-mount --port=8791"
+                          data-copy-text="npx @cms-playground/cli fetch / --wp=6.7 --php=8.4 --auto-mount --verify-status=200 --fail-on-php-error --json"
                           aria-label="Copy Bash command"
                         >
                           Copy
                         </button>
                       </div>
-                      <pre><code>npx @cms-playground/cli start --wp=6.7 --php=8.4 --auto-mount --port=8791</code></pre>
+                      <pre><code>npx @cms-playground/cli fetch / --wp=6.7 --php=8.4 --auto-mount --verify-status=200 --fail-on-php-error --json</code></pre>
                     </div>
                   </div>
                 </details>
               </article>
 
-              <!-- Prompt 3 -->
-              <article class="prompt-card" data-cms="joomla wp">
+              <!-- Prompt 3: Drupal -->
+              <article class="prompt-card" data-cms="drupal">
                 <div class="prompt-card-top">
                   <div class="prompt-meta">
-                    <span class="cms-badge cms-badge-multi">Joomla + WP</span>
-                    <span class="prompt-tag">Headless Blueprint CI</span>
+                    <span class="cms-badge cms-badge-drupal">Drupal</span>
+                    <span class="prompt-tag">Module / theme auto-mount</span>
                   </div>
                   <button
                     type="button"
                     class="btn-copy-prompt"
-                    data-copy-text="Write a `blueprint.json` that enables debug mode, configures the site title, and runs a PHP smoke-test assertion via `runPHP`. Execute it headlessly with `npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --verbosity=debug` and fix any failing steps."
+                    data-copy-text="Verify our Drupal module or theme in SQLite-backed PHP-WASM using `npx @cms-playground/cli fetch / --drupal --auto-mount --verify-status=200 --fail-on-php-error --json`. Confirm the `*.info.yml` extension installs cleanly and summarize any PHP warnings."
                   >
                     Copy prompt
                   </button>
                 </div>
                 <p class="prompt-text">
-                  “Write a <code>blueprint.json</code> that enables debug mode, configures the site title, and
-                  runs a PHP smoke-test assertion via <code>runPHP</code>. Execute it headlessly with
-                  <code>npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --verbosity=debug</code>
-                  and fix any failing steps.”
+                  “Verify our Drupal module or theme in SQLite-backed PHP-WASM using
+                  <code>npx @cms-playground/cli fetch / --drupal --auto-mount --verify-status=200 --fail-on-php-error --json</code>.
+                  Confirm the <code>*.info.yml</code> extension installs cleanly and summarize any PHP warnings.”
+                </p>
+                <details class="prompt-details">
+                  <summary>Inspect underlying CLI command</summary>
+                  <div class="details-body">
+                    <div class="code-frame">
+                      <div class="code-frame-bar">
+                        <span class="code-lang">Bash</span>
+                        <button
+                          type="button"
+                          class="code-copy-btn"
+                          data-copy-text="npx @cms-playground/cli fetch / --drupal --auto-mount --verify-status=200 --fail-on-php-error --json"
+                          aria-label="Copy Bash command"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <pre><code>npx @cms-playground/cli fetch / --drupal --auto-mount --verify-status=200 --fail-on-php-error --json</code></pre>
+                    </div>
+                  </div>
+                </details>
+              </article>
+
+              <!-- Prompt 4: TYPO3 -->
+              <article class="prompt-card" data-cms="typo3">
+                <div class="prompt-card-top">
+                  <div class="prompt-meta">
+                    <span class="cms-badge cms-badge-typo3">TYPO3</span>
+                    <span class="prompt-tag">Extension mount &amp; native CLI</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-copy-prompt"
+                    data-copy-text="Boot TYPO3 13 with our extension mounted via `npx @cms-playground/cli start --typo3=13 --auto-mount --port=0 --json`, and flush caches with `npx @cms-playground/cli cli --typo3 -- cache:flush`. Report the `/typo3` backend URL and credentials."
+                  >
+                    Copy prompt
+                  </button>
+                </div>
+                <p class="prompt-text">
+                  “Boot TYPO3 13 with our extension mounted via
+                  <code>npx @cms-playground/cli start --typo3=13 --auto-mount --port=0 --json</code>, and flush caches
+                  with <code>npx @cms-playground/cli cli --typo3 -- cache:flush</code>. Report the
+                  <code>/typo3</code> backend URL and credentials.”
+                </p>
+                <details class="prompt-details">
+                  <summary>Inspect underlying CLI command</summary>
+                  <div class="details-body">
+                    <div class="code-frame">
+                      <div class="code-frame-bar">
+                        <span class="code-lang">Bash</span>
+                        <button
+                          type="button"
+                          class="code-copy-btn"
+                          data-copy-text="npx @cms-playground/cli cli --typo3 -- cache:flush"
+                          aria-label="Copy Bash command"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <pre><code>npx @cms-playground/cli cli --typo3 -- cache:flush</code></pre>
+                    </div>
+                  </div>
+                </details>
+              </article>
+
+              <!-- Prompt 5: Kirby -->
+              <article class="prompt-card" data-cms="kirby">
+                <div class="prompt-card-top">
+                  <div class="prompt-meta">
+                    <span class="cms-badge cms-badge-kirby">Kirby</span>
+                    <span class="prompt-tag">Flat-file &amp; static export</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-copy-prompt"
+                    data-copy-text="Mount our Kirby site or plugin and export a static build with `npx @cms-playground/cli publish-static --kirby --auto-mount --output=./dist --clean --fail-on-error --json`. Verify there are zero crawl errors and inspect `./dist/.cms-playground-manifest.json`."
+                  >
+                    Copy prompt
+                  </button>
+                </div>
+                <p class="prompt-text">
+                  “Mount our Kirby site or plugin and export a static build with
+                  <code>npx @cms-playground/cli publish-static --kirby --auto-mount --output=./dist --clean --fail-on-error --json</code>.
+                  Verify there are zero crawl errors and inspect <code>./dist/.cms-playground-manifest.json</code>.”
+                </p>
+                <details class="prompt-details">
+                  <summary>Inspect underlying CLI command</summary>
+                  <div class="details-body">
+                    <div class="code-frame">
+                      <div class="code-frame-bar">
+                        <span class="code-lang">Bash</span>
+                        <button
+                          type="button"
+                          class="code-copy-btn"
+                          data-copy-text="npx @cms-playground/cli publish-static --kirby --auto-mount --output=./dist --clean --fail-on-error --json"
+                          aria-label="Copy Bash command"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <pre><code>npx @cms-playground/cli publish-static --kirby --auto-mount --output=./dist --clean --fail-on-error --json</code></pre>
+                    </div>
+                  </div>
+                </details>
+              </article>
+
+              <!-- Prompt 6: Setup & MCP -->
+              <article class="prompt-card" data-cms="agent">
+                <div class="prompt-card-top">
+                  <div class="prompt-meta">
+                    <span class="cms-badge cms-badge-multi">Setup &amp; MCP</span>
+                    <span class="prompt-tag">Install skill, MCP &amp; AGENTS.md</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-copy-prompt"
+                    data-copy-text="Preview installing the bundled @cms-playground skill and MCP config with `npx @cms-playground/cli setup agent --dry-run`, then scaffold the project `AGENTS.md` guidance block with `npx @cms-playground/cli agents init`."
+                  >
+                    Copy prompt
+                  </button>
+                </div>
+                <p class="prompt-text">
+                  “Preview installing the bundled <code>@cms-playground</code> skill and MCP config with
+                  <code>npx @cms-playground/cli setup agent --dry-run</code>, then scaffold the project
+                  <code>AGENTS.md</code> guidance block with <code>npx @cms-playground/cli agents init</code>.”
+                </p>
+                <details class="prompt-details">
+                  <summary>Inspect underlying CLI command</summary>
+                  <div class="details-body">
+                    <div class="code-frame">
+                      <div class="code-frame-bar">
+                        <span class="code-lang">Bash</span>
+                        <button
+                          type="button"
+                          class="code-copy-btn"
+                          data-copy-text="npx @cms-playground/cli setup agent --dry-run && npx @cms-playground/cli agents init"
+                          aria-label="Copy Bash command"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <pre><code>npx @cms-playground/cli setup agent --dry-run && npx @cms-playground/cli agents init</code></pre>
+                    </div>
+                  </div>
+                </details>
+              </article>
+
+              <!-- Prompt 7: Blueprint CI -->
+              <article class="prompt-card" data-cms="joomla wp drupal typo3 kirby">
+                <div class="prompt-card-top">
+                  <div class="prompt-meta">
+                    <span class="cms-badge cms-badge-multi">All 5 CMSs</span>
+                    <span class="prompt-tag">Headless Blueprint CI</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-copy-prompt"
+                    data-copy-text="Run `npx @cms-playground/cli docs adapter-steps` to inspect valid Blueprint step schemas, write a `blueprint.json` with a `runPHP` assertion, and execute it headlessly with `npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --verbosity=debug`."
+                  >
+                    Copy prompt
+                  </button>
+                </div>
+                <p class="prompt-text">
+                  “Run <code>npx @cms-playground/cli docs adapter-steps</code> to inspect valid Blueprint step schemas,
+                  write a <code>blueprint.json</code> with a <code>runPHP</code> assertion, and execute it headlessly
+                  with
+                  <code>npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --verbosity=debug</code>.”
                 </p>
                 <details class="prompt-details">
                   <summary>Inspect underlying CLI command</summary>
@@ -435,130 +637,6 @@
                   </div>
                 </details>
               </article>
-
-              <!-- Prompt 4 -->
-              <article class="prompt-card" data-cms="joomla wp">
-                <div class="prompt-card-top">
-                  <div class="prompt-meta">
-                    <span class="cms-badge cms-badge-multi">Joomla + WP</span>
-                    <span class="prompt-tag">Portable .zip snapshot</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn-copy-prompt"
-                    data-copy-text="Build a reproducible site snapshot by running `npx @cms-playground/cli build-snapshot --wp --blueprint=./blueprint.json --output=./dist/site-snapshot.zip`. Verify the archive exists, inspect its size, and list the top-level files inside the zip."
-                  >
-                    Copy prompt
-                  </button>
-                </div>
-                <p class="prompt-text">
-                  “Build a reproducible site snapshot by running
-                  <code>npx @cms-playground/cli build-snapshot --wp --blueprint=./blueprint.json --output=./dist/site-snapshot.zip</code>.
-                  Verify the archive exists, inspect its size, and list the top-level files inside the zip.”
-                </p>
-                <details class="prompt-details">
-                  <summary>Inspect underlying CLI command</summary>
-                  <div class="details-body">
-                    <div class="code-frame">
-                      <div class="code-frame-bar">
-                        <span class="code-lang">Bash</span>
-                        <button
-                          type="button"
-                          class="code-copy-btn"
-                          data-copy-text="npx @cms-playground/cli build-snapshot --wp --blueprint=./blueprint.json --output=./dist/site-snapshot.zip"
-                          aria-label="Copy Bash command"
-                        >
-                          Copy
-                        </button>
-                      </div>
-                      <pre><code>npx @cms-playground/cli build-snapshot --wp --blueprint=./blueprint.json --output=./dist/site-snapshot.zip</code></pre>
-                    </div>
-                  </div>
-                </details>
-              </article>
-
-              <!-- Prompt 5 -->
-              <article class="prompt-card" data-cms="joomla">
-                <div class="prompt-card-top">
-                  <div class="prompt-meta">
-                    <span class="cms-badge cms-badge-joomla">Joomla</span>
-                    <span class="prompt-tag">Native CLI passthrough</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn-copy-prompt"
-                    data-copy-text="Use `npx @cms-playground/cli cli --joomla -- user:list` to inspect the registered Joomla users without requiring local PHP. If we have a persistent local site folder at `./my-joomla-site`, pass `--site=./my-joomla-site` and run `cache:clean` afterwards."
-                  >
-                    Copy prompt
-                  </button>
-                </div>
-                <p class="prompt-text">
-                  “Use <code>npx @cms-playground/cli cli --joomla -- user:list</code> to inspect the registered
-                  Joomla users without requiring local PHP. If we have a persistent local site folder at
-                  <code>./my-joomla-site</code>, pass <code>--site=./my-joomla-site</code> and run
-                  <code>cache:clean</code> afterwards.”
-                </p>
-                <details class="prompt-details">
-                  <summary>Inspect underlying CLI command</summary>
-                  <div class="details-body">
-                    <div class="code-frame">
-                      <div class="code-frame-bar">
-                        <span class="code-lang">Bash</span>
-                        <button
-                          type="button"
-                          class="code-copy-btn"
-                          data-copy-text="npx @cms-playground/cli cli --joomla -- user:list"
-                          aria-label="Copy Bash command"
-                        >
-                          Copy
-                        </button>
-                      </div>
-                      <pre><code>npx @cms-playground/cli cli --joomla -- user:list</code></pre>
-                    </div>
-                  </div>
-                </details>
-              </article>
-
-              <!-- Prompt 6 -->
-              <article class="prompt-card" data-cms="wp">
-                <div class="prompt-card-top">
-                  <div class="prompt-meta">
-                    <span class="cms-badge cms-badge-wp">WordPress</span>
-                    <span class="prompt-tag">Pre-install config overlay</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn-copy-prompt"
-                    data-copy-text="Mount `./overlay` before WordPress configures its environment using `npx @cms-playground/cli start --wp --mount-before-install=./overlay:/var/www/html/wp-content/mu-plugins --port=8792`, then verify our must-use plugin executes on the first request."
-                  >
-                    Copy prompt
-                  </button>
-                </div>
-                <p class="prompt-text">
-                  “Mount <code>./overlay</code> before WordPress configures its environment using
-                  <code>npx @cms-playground/cli start --wp --mount-before-install=./overlay:/var/www/html/wp-content/mu-plugins --port=8792</code>,
-                  then verify our must-use plugin executes on the first request.”
-                </p>
-                <details class="prompt-details">
-                  <summary>Inspect underlying CLI command</summary>
-                  <div class="details-body">
-                    <div class="code-frame">
-                      <div class="code-frame-bar">
-                        <span class="code-lang">Bash</span>
-                        <button
-                          type="button"
-                          class="code-copy-btn"
-                          data-copy-text="npx @cms-playground/cli start --wp --mount-before-install=./overlay:/var/www/html/wp-content/mu-plugins --port=8792"
-                          aria-label="Copy Bash command"
-                        >
-                          Copy
-                        </button>
-                      </div>
-                      <pre><code>npx @cms-playground/cli start --wp --mount-before-install=./overlay:/var/www/html/wp-content/mu-plugins --port=8792</code></pre>
-                    </div>
-                  </div>
-                </details>
-              </article>
             </div>
           </div>
         </section>
@@ -569,8 +647,8 @@
             <div class="section-header-stack">
               <h2 class="section-title" id="builder-heading">Interactive CLI &amp; Blueprint builder</h2>
               <p class="section-subtitle">
-                Configure your target CMS, PHP runtime, and flags. Copy the generated CLI command, a matching
-                natural-language agent prompt, or a starter <code>blueprint.json</code>.
+                Choose a CMS adapter, command, PHP version, and flags. Copy the generated CLI command, matching agent
+                prompt, or starter <code>blueprint.json</code>.
               </p>
             </div>
 
@@ -579,13 +657,25 @@
                 <fieldset class="control-group">
                   <legend>CMS Adapter</legend>
                   <div class="choice-row">
-                    <label class="choice-pill">
-                      <input type="radio" name="cms" value="joomla" checked />
+                    <label class="choice-pill" for="cms-joomla">
+                      <input type="radio" id="cms-joomla" name="cms" value="joomla" checked />
                       <span>Joomla (<code>--joomla</code>)</span>
                     </label>
-                    <label class="choice-pill">
-                      <input type="radio" name="cms" value="wp" />
+                    <label class="choice-pill" for="cms-wp">
+                      <input type="radio" id="cms-wp" name="cms" value="wp" />
                       <span>WordPress (<code>--wp</code>)</span>
+                    </label>
+                    <label class="choice-pill" for="cms-drupal">
+                      <input type="radio" id="cms-drupal" name="cms" value="drupal" />
+                      <span>Drupal (<code>--drupal</code>)</span>
+                    </label>
+                    <label class="choice-pill" for="cms-typo3">
+                      <input type="radio" id="cms-typo3" name="cms" value="typo3" />
+                      <span>TYPO3 (<code>--typo3</code>)</span>
+                    </label>
+                    <label class="choice-pill" for="cms-kirby">
+                      <input type="radio" id="cms-kirby" name="cms" value="kirby" />
+                      <span>Kirby (<code>--kirby</code>)</span>
                     </label>
                   </div>
                 </fieldset>
@@ -593,20 +683,28 @@
                 <fieldset class="control-group">
                   <legend>Command</legend>
                   <div class="choice-grid">
-                    <label class="choice-pill">
-                      <input type="radio" name="command" value="start" checked />
+                    <label class="choice-pill" for="cmd-start">
+                      <input type="radio" id="cmd-start" name="command" value="start" checked />
                       <span><code>start</code></span>
                     </label>
-                    <label class="choice-pill">
-                      <input type="radio" name="command" value="run-blueprint" />
+                    <label class="choice-pill" for="cmd-fetch">
+                      <input type="radio" id="cmd-fetch" name="command" value="fetch" />
+                      <span><code>fetch</code></span>
+                    </label>
+                    <label class="choice-pill" for="cmd-run-blueprint">
+                      <input type="radio" id="cmd-run-blueprint" name="command" value="run-blueprint" />
                       <span><code>run-blueprint</code></span>
                     </label>
-                    <label class="choice-pill">
-                      <input type="radio" name="command" value="build-snapshot" />
+                    <label class="choice-pill" for="cmd-build-snapshot">
+                      <input type="radio" id="cmd-build-snapshot" name="command" value="build-snapshot" />
                       <span><code>build-snapshot</code></span>
                     </label>
-                    <label class="choice-pill">
-                      <input type="radio" name="command" value="cli" />
+                    <label class="choice-pill" for="cmd-publish-static">
+                      <input type="radio" id="cmd-publish-static" name="command" value="publish-static" />
+                      <span><code>publish-static</code></span>
+                    </label>
+                    <label class="choice-pill" for="cmd-cli">
+                      <input type="radio" id="cmd-cli" name="command" value="cli" />
                       <span><code>cli</code></span>
                     </label>
                   </div>
@@ -619,7 +717,7 @@
                       <option value="8.4" selected>8.4 (default)</option>
                       <option value="8.3">8.3</option>
                       <option value="8.5">8.5</option>
-                      <option value="8.2">8.2 (WordPress)</option>
+                      <option value="8.2">8.2</option>
                     </select>
                   </div>
 
@@ -630,7 +728,7 @@
                       name="cmsVersion"
                       type="text"
                       value="latest"
-                      placeholder="latest, 5.4, 6.7"
+                      placeholder="latest, 5.4, 6.7, 13"
                       autocomplete="off"
                     />
                   </div>
@@ -648,8 +746,20 @@
                   </div>
                 </div>
 
+                <div class="field" id="fetch-path-field" hidden>
+                  <label for="fetch-path-input">Request Path</label>
+                  <input
+                    id="fetch-path-input"
+                    name="fetchPath"
+                    type="text"
+                    value="/"
+                    placeholder="/, /administrator/, /wp-admin/"
+                    autocomplete="off"
+                  />
+                </div>
+
                 <div class="field" id="cli-args-field" hidden>
-                  <label for="cli-args-input">Joomla CLI Arguments (after <code>--</code>)</label>
+                  <label id="cli-args-label" for="cli-args-input">Joomla CLI Arguments (after <code>--</code>)</label>
                   <input
                     id="cli-args-input"
                     name="cliArgs"
@@ -661,7 +771,7 @@
                 </div>
 
                 <div class="field" id="output-path-field" hidden>
-                  <label for="output-path-input">Snapshot Output (<code>--output</code>)</label>
+                  <label id="output-path-label" for="output-path-input">Snapshot Output (<code>--output</code>)</label>
                   <input
                     id="output-path-input"
                     name="outputPath"
@@ -676,11 +786,15 @@
                   <div class="checkbox-stack">
                     <label class="checkbox-row" for="flag-automount">
                       <input type="checkbox" id="flag-automount" name="autoMount" checked />
-                      <span><code>--auto-mount</code> — detect &amp; activate extension/plugin in CWD</span>
+                      <span><code>--auto-mount</code> — detect &amp; activate project in CWD</span>
                     </label>
                     <label class="checkbox-row" for="flag-blueprint">
                       <input type="checkbox" id="flag-blueprint" name="useBlueprint" />
                       <span><code>--blueprint=./blueprint.json</code> — run declarative setup steps</span>
+                    </label>
+                    <label class="checkbox-row" for="flag-json">
+                      <input type="checkbox" id="flag-json" name="json" />
+                      <span><code>--json</code> — emit machine-readable JSON receipts</span>
                     </label>
                     <label class="checkbox-row" for="flag-quiet">
                       <input type="checkbox" id="flag-quiet" name="quiet" />
@@ -697,6 +811,7 @@
                     class="output-tab is-active"
                     role="tab"
                     id="tab-cli"
+                    tabindex="0"
                     aria-selected="true"
                     aria-controls="panel-cli"
                     data-output-tab="cli"
@@ -708,6 +823,7 @@
                     class="output-tab"
                     role="tab"
                     id="tab-prompt"
+                    tabindex="-1"
                     aria-selected="false"
                     aria-controls="panel-prompt"
                     data-output-tab="prompt"
@@ -719,6 +835,7 @@
                     class="output-tab"
                     role="tab"
                     id="tab-blueprint"
+                    tabindex="-1"
                     aria-selected="false"
                     aria-controls="panel-blueprint"
                     data-output-tab="blueprint"
@@ -732,7 +849,7 @@
                     <span class="code-lang">Bash</span>
                     <button type="button" class="code-copy-btn" data-copy-target="out-cli">Copy</button>
                   </div>
-                  <pre><code id="out-cli">npx @cms-playground/cli start --joomla --php=8.4 --port=8790 --auto-mount</code></pre>
+                  <pre><code id="out-cli">npx @cms-playground/cli start --joomla --auto-mount</code></pre>
                 </div>
 
                 <div
@@ -780,8 +897,8 @@
               <div>
                 <h2 class="section-title" id="rules-heading">Drop-in agent instructions</h2>
                 <p class="section-subtitle">
-                  Add one of these files to your repository so your coding agent knows how to boot, test, and
-                  verify your Joomla or WordPress code with <code>@cms-playground</code> automatically.
+                  Run <code>npx @cms-playground/cli setup agent</code> and <code>npx @cms-playground/cli agents init</code>,
+                  or copy one of these templates for Joomla, WordPress, Drupal, TYPO3, and Kirby workflows.
                 </p>
               </div>
 
@@ -824,8 +941,8 @@
               Test what agents make with <span class="text-accent">@cms-playground.</span>
             </h2>
             <p class="cta-lead">
-              Open source, GPL-2.0-or-later, Node.js 24.18+. Clone the workspace, run your first Joomla or
-              WordPress sandbox, or add a new CMS adapter.
+              Open source, GPL-2.0-or-later, Node.js 24.18+. Run <code>npx @cms-playground/cli setup agent</code>,
+              boot Joomla, WordPress, Drupal, TYPO3, or Kirby locally, or build a new CMS adapter.
             </p>
 
             <div class="hero-actions cta-actions">
@@ -848,7 +965,7 @@
             </div>
 
             <div class="agent-strip">
-              <p class="agent-strip-label">Works with any shell-capable AI</p>
+              <p class="agent-strip-label">Works with any shell-capable AI or MCP client</p>
               <ul class="agent-badges">
                 <li class="agent-badge" title="Claude Code">
                   <span class="agent-squircle" aria-hidden="true">CC</span>
@@ -875,7 +992,7 @@
                   <span>Windsurf</span>
                 </li>
                 <li class="agent-badge agent-badge-more">
-                  <span>+ any terminal agent</span>
+                  <span>+ any terminal or MCP agent</span>
                 </li>
               </ul>
             </div>
@@ -914,6 +1031,33 @@
                   rel="noopener noreferrer"
                 >
                   @cms-playground/wordpress
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://github.com/fellyph/cms-playground/tree/main/packages/drupal"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  @cms-playground/drupal
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://github.com/fellyph/cms-playground/tree/main/packages/typo3"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  @cms-playground/typo3
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://github.com/fellyph/cms-playground/tree/main/packages/kirby"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  @cms-playground/kirby
                 </a>
               </li>
               <li>

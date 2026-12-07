@@ -180,53 +180,279 @@ document.querySelectorAll("[data-prompt-filter]").forEach((btn) => {
    5. Interactive CLI & Blueprint Builder
    ========================================================================== */
 
+const CMS_ADAPTERS = Object.freeze({
+  joomla: Object.freeze({
+    flag: "--joomla",
+    label: "Joomla",
+    defaultVersion: "latest",
+    defaultPhp: "8.4",
+    supportedPhp: ["8.3", "8.4", "8.5"],
+    landingPage: "/administrator/",
+    cliEntrypoint: "cli/joomla.php",
+    defaultCliArgs: "user:list",
+    blueprintSteps: [
+      {
+        step: "setGlobalConfig",
+        values: {
+          sitename: "Agent Joomla Sandbox",
+          debug: true,
+        },
+      },
+      {
+        step: "writeFile",
+        path: "health.txt",
+        data: "ok",
+      },
+      {
+        step: "runSql",
+        sql: "SELECT COUNT(*) FROM #__users;",
+      },
+    ],
+  }),
+  wp: Object.freeze({
+    flag: "--wp",
+    label: "WordPress",
+    defaultVersion: "latest",
+    defaultPhp: "8.4",
+    supportedPhp: ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"],
+    landingPage: "/wp-admin/",
+    cliEntrypoint: null,
+    defaultCliArgs: "",
+    blueprintSteps: [
+      {
+        step: "defineWpConfigConsts",
+        consts: { WP_DEBUG: true },
+      },
+      {
+        step: "setSiteOption",
+        option: "blogname",
+        value: "Agent WordPress Sandbox",
+      },
+      {
+        step: "runPHP",
+        code: "file_put_contents('health.txt', 'ok');",
+      },
+    ],
+  }),
+  drupal: Object.freeze({
+    flag: "--drupal",
+    label: "Drupal",
+    defaultVersion: "latest",
+    defaultPhp: "8.4",
+    supportedPhp: ["8.3", "8.4", "8.5"],
+    landingPage: "/user/login",
+    cliEntrypoint: null,
+    defaultCliArgs: "",
+    blueprintSteps: [
+      {
+        step: "setSiteName",
+        name: "Agent Drupal Sandbox",
+      },
+      {
+        step: "setFrontPage",
+        path: "/node",
+      },
+      {
+        step: "runPHP",
+        code: "file_put_contents('health.txt', 'ok');",
+      },
+    ],
+  }),
+  typo3: Object.freeze({
+    flag: "--typo3",
+    label: "TYPO3",
+    defaultVersion: "13",
+    defaultPhp: "8.4",
+    supportedPhp: ["8.2", "8.3", "8.4"],
+    landingPage: "/typo3",
+    cliEntrypoint: "typo3/sysext/core/bin/typo3",
+    defaultCliArgs: "cache:flush",
+    blueprintSteps: [
+      {
+        step: "setSiteName",
+        name: "Agent TYPO3 Sandbox",
+      },
+      {
+        step: "runSql",
+        sql: "SELECT COUNT(*) FROM be_users;",
+      },
+      {
+        step: "runPHP",
+        code: "file_put_contents('health.txt', 'ok');",
+      },
+    ],
+  }),
+  kirby: Object.freeze({
+    flag: "--kirby",
+    label: "Kirby",
+    defaultVersion: "latest",
+    defaultPhp: "8.4",
+    supportedPhp: ["8.2", "8.3", "8.4", "8.5"],
+    landingPage: "/panel",
+    cliEntrypoint: null,
+    defaultCliArgs: "",
+    blueprintSteps: [
+      {
+        step: "setSiteTitle",
+        title: "Agent Kirby Sandbox",
+      },
+      {
+        step: "createPage",
+        slug: "sandbox-check",
+        title: "Sandbox Check",
+        template: "default",
+      },
+      {
+        step: "writeFile",
+        path: "health.txt",
+        data: "ok",
+      },
+    ],
+  }),
+});
+
+const COMMAND_OUTPUT_DEFAULTS = Object.freeze({
+  "build-snapshot": "./snapshot.zip",
+  "publish-static": "./dist",
+});
+
 const builderForm = document.getElementById("builder-form");
 const outCli = document.getElementById("out-cli");
 const outPrompt = document.getElementById("out-prompt");
 const outBlueprint = document.getElementById("out-blueprint");
 const builderNote = document.getElementById("builder-note");
 const portField = document.getElementById("port-field");
+const fetchPathField = document.getElementById("fetch-path-field");
 const cliArgsField = document.getElementById("cli-args-field");
+const cliArgsLabel = document.getElementById("cli-args-label");
+const cliArgsInput = document.getElementById("cli-args-input");
 const outputPathField = document.getElementById("output-path-field");
+const outputPathLabel = document.getElementById("output-path-label");
+const outputPathInput = document.getElementById("output-path-input");
+
+let userEditedOutputPath = false;
+let userEditedCliArgs = false;
+let previousCommand = "start";
+let previousCms = "joomla";
+
+if (outputPathInput) {
+  outputPathInput.addEventListener("input", () => {
+    userEditedOutputPath = true;
+  });
+}
+
+if (cliArgsInput) {
+  cliArgsInput.addEventListener("input", () => {
+    userEditedCliArgs = true;
+  });
+}
+
+function setBuilderNote(command, adapter) {
+  if (!builderNote) return;
+
+  if (command === "cli" && !adapter.cliEntrypoint) {
+    builderNote.textContent = `Native cli passthrough supports Joomla (cli/joomla.php) and TYPO3 (typo3/sysext/core/bin/typo3). For ${adapter.label}, use run-blueprint with runPHP.`;
+    return;
+  }
+
+  if (command === "fetch") {
+    builderNote.textContent =
+      "fetch boots an ephemeral instance, follows local redirects, checks HTTP status, and reports PHP errors.";
+    return;
+  }
+
+  if (command === "publish-static") {
+    builderNote.textContent =
+      "publish-static crawls the booted CMS, rewrites URLs, and writes a .cms-playground-manifest.json file.";
+    return;
+  }
+
+  if (command === "run-blueprint") {
+    builderNote.textContent =
+      "run-blueprint executes headlessly with no HTTP server, ideal for CI smoke tests and scripted agent verification.";
+    return;
+  }
+
+  builderNote.textContent =
+    "Tip: Use --port=0 in CI or multi-agent runs to let the OS assign a free port automatically.";
+}
 
 function generateBuilderOutput() {
   if (!builderForm || !outCli || !outPrompt || !outBlueprint) return;
 
   const data = new FormData(builderForm);
   const cms = String(data.get("cms") || "joomla");
+  const adapter = CMS_ADAPTERS[cms] || CMS_ADAPTERS.joomla;
   const command = String(data.get("command") || "start");
-  const php = String(data.get("php") || "8.4");
+  const php = String(data.get("php") || adapter.defaultPhp);
   const cmsVersion = String(data.get("cmsVersion") || "").trim();
   const port = String(data.get("port") || "8790").trim();
-  const cliArgs = String(data.get("cliArgs") || "user:list").trim();
-  const outputPath = String(data.get("outputPath") || "./snapshot.zip").trim();
+  const fetchPath = String(data.get("fetchPath") || "/").trim() || "/";
+
+  // Keep default output path and CLI args synchronized unless the user edited them manually.
+  if (command !== previousCommand && !userEditedOutputPath && outputPathInput && COMMAND_OUTPUT_DEFAULTS[command]) {
+    outputPathInput.value = COMMAND_OUTPUT_DEFAULTS[command];
+  }
+  if (cms !== previousCms && !userEditedCliArgs && cliArgsInput && adapter.defaultCliArgs) {
+    cliArgsInput.value = adapter.defaultCliArgs;
+  }
+  previousCommand = command;
+  previousCms = cms;
+
+  const cliArgs = String(cliArgsInput?.value || adapter.defaultCliArgs || "user:list").trim();
+  const outputPath = String(
+    outputPathInput?.value || COMMAND_OUTPUT_DEFAULTS[command] || "./snapshot.zip"
+  ).trim();
   const autoMount = builderForm.elements.autoMount?.checked ?? false;
   const useBlueprint = builderForm.elements.useBlueprint?.checked ?? false;
+  const jsonOutput = builderForm.elements.json?.checked ?? false;
   const debugVerbosity = builderForm.elements.quiet?.checked ?? false;
 
-  // Toggle contextual fields
+  // Toggle contextual fields and labels
   if (portField) portField.hidden = command !== "start";
+  if (fetchPathField) fetchPathField.hidden = command !== "fetch";
   if (cliArgsField) cliArgsField.hidden = command !== "cli";
-  if (outputPathField) outputPathField.hidden = command !== "build-snapshot";
+  if (outputPathField) {
+    outputPathField.hidden = command !== "build-snapshot" && command !== "publish-static";
+  }
 
-  const cmsFlag = cms === "wp" ? "--wp" : "--joomla";
+  if (cliArgsLabel) {
+    cliArgsLabel.textContent = adapter.cliEntrypoint
+      ? `${adapter.label} CLI Arguments (after --)`
+      : `Native CLI Arguments (Joomla / TYPO3)`;
+  }
+  if (outputPathLabel) {
+    outputPathLabel.textContent =
+      command === "publish-static" ? "Static Output Directory (--output)" : "Snapshot Output (--output)";
+  }
+
   const cmsWithVersion =
-    cmsVersion && cmsVersion.toLowerCase() !== "latest" ? `${cmsFlag}=${cmsVersion}` : cmsFlag;
-  const cmsName = cms === "wp" ? "WordPress" : "Joomla";
+    cmsVersion && cmsVersion.toLowerCase() !== adapter.defaultVersion.toLowerCase() && cmsVersion.toLowerCase() !== "latest"
+      ? `${adapter.flag}=${cmsVersion}`
+      : adapter.flag;
 
-  const parts = ["npx @cms-playground/cli", command, cmsWithVersion];
-  if (php && php !== "8.4") parts.push(`--php=${php}`);
+  const parts = ["npx @cms-playground/cli", command];
+  if (command === "fetch") {
+    parts.push(fetchPath.startsWith("/") ? fetchPath : `/${fetchPath}`);
+  }
+  parts.push(cmsWithVersion);
+
+  if (php && php !== adapter.defaultPhp) parts.push(`--php=${php}`);
   if (command === "start" && port && port !== "8790") parts.push(`--port=${port}`);
   if (command !== "cli" && autoMount) parts.push("--auto-mount");
   if (command === "run-blueprint" || (command !== "cli" && useBlueprint)) {
     parts.push("--blueprint=./blueprint.json");
   }
-  if (command === "build-snapshot") {
-    parts.push(`--output=${outputPath || "./snapshot.zip"}`);
+  if (command === "build-snapshot" || command === "publish-static") {
+    parts.push(`--output=${outputPath || COMMAND_OUTPUT_DEFAULTS[command]}`);
   }
+  if (command === "fetch") {
+    parts.push("--verify-status=200", "--fail-on-php-error");
+  }
+  if (jsonOutput) parts.push("--json");
   if (debugVerbosity) parts.push("--verbosity=debug");
   if (command === "cli") {
-    parts.push("--", cliArgs || "user:list");
+    parts.push("--", cliArgs || adapter.defaultCliArgs || "user:list");
   }
 
   const cliCommand = parts.join(" ");
@@ -235,81 +461,32 @@ function generateBuilderOutput() {
   // Matching Agent Prompt
   let promptText = "";
   if (command === "start") {
-    promptText = `Boot a disposable ${cmsName} sandbox on PHP ${php} by running \`${cliCommand}\`. Wait until the local server prints the Site URL, verify that the homepage returns HTTP 200 without PHP fatal errors, and report the URL and admin credentials.`;
+    promptText = `Boot a disposable ${adapter.label} sandbox on PHP ${php} by running \`${cliCommand}\`. Wait until the server prints the Site URL, verify that the homepage returns HTTP 200 without PHP fatal errors, and report the URL and admin credentials.`;
+  } else if (command === "fetch") {
+    promptText = `Run \`${cliCommand}\` to verify \`${fetchPath}\` on ${adapter.label} (PHP ${php}). Confirm HTTP 200 and zero PHP errors.`;
   } else if (command === "run-blueprint") {
-    promptText = `Create or update \`./blueprint.json\` for ${cmsName} (PHP ${php}), then execute it headlessly with \`${cliCommand}\`. Confirm every Blueprint step completes with exit code 0 and summarize the output.`;
+    promptText = `Create or update \`./blueprint.json\` for ${adapter.label} (PHP ${php}), then execute it headlessly with \`${cliCommand}\`. Confirm every Blueprint step completes with exit code 0 and summarize the output.`;
   } else if (command === "build-snapshot") {
-    promptText = `Run \`${cliCommand}\` to package a configured ${cmsName} site into \`${outputPath || "./snapshot.zip"}\`. Confirm the zip archive is created and report its file size.`;
+    promptText = `Run \`${cliCommand}\` to package a configured ${adapter.label} site into \`${outputPath || "./snapshot.zip"}\`. Confirm the zip archive exists and report its file size.`;
+  } else if (command === "publish-static") {
+    promptText = `Run \`${cliCommand}\` to crawl and export a static build of ${adapter.label} into \`${outputPath || "./dist"}\`. Verify zero crawl errors and check \`.cms-playground-manifest.json\`.`;
   } else {
-    promptText = `Run the native ${cmsName} CLI command inside PHP-WASM via \`${cliCommand}\` (no local PHP required) and summarize the command output.`;
+    promptText = `Run the native ${adapter.label} CLI command inside PHP-WASM via \`${cliCommand}\` (no local PHP required) and summarize the command output.`;
   }
   outPrompt.textContent = promptText;
 
   // Matching Starter Blueprint JSON
-  const blueprint =
-    cms === "wp"
-      ? {
-          preferredVersions: {
-            php,
-            wp: cmsVersion || "latest",
-          },
-          landingPage: "/wp-admin/",
-          steps: [
-            {
-              step: "defineWpConfigConsts",
-              consts: { WP_DEBUG: true },
-            },
-            {
-              step: "setSiteOption",
-              option: "blogname",
-              value: "Agent WordPress Sandbox",
-            },
-            {
-              step: "runPHP",
-              code: "file_put_contents('health.txt', 'ok');",
-            },
-          ],
-        }
-      : {
-          preferredVersions: {
-            php,
-            joomla: cmsVersion || "latest",
-          },
-          landingPage: "/administrator/",
-          steps: [
-            {
-              step: "setGlobalConfig",
-              values: {
-                sitename: "Agent Joomla Sandbox",
-                debug: true,
-              },
-            },
-            {
-              step: "writeFile",
-              path: "health.txt",
-              data: "ok",
-            },
-            {
-              step: "runSql",
-              sql: "SELECT COUNT(*) FROM #__users;",
-            },
-          ],
-        };
+  const blueprint = {
+    preferredVersions: {
+      php,
+      [cms]: cmsVersion || adapter.defaultVersion,
+    },
+    landingPage: adapter.landingPage,
+    steps: adapter.blueprintSteps,
+  };
 
   outBlueprint.textContent = JSON.stringify(blueprint, null, 2);
-
-  if (builderNote) {
-    if (command === "cli" && cms === "wp") {
-      builderNote.innerHTML =
-        "Note: Native <code>cli</code> passthrough currently targets Joomla (<code>cli/joomla.php</code>). WP-CLI support is tracked in Phase 2 of the Roadmap.";
-    } else if (command === "run-blueprint") {
-      builderNote.innerHTML =
-        "<code>run-blueprint</code> executes headlessly with no HTTP server—ideal for CI smoke tests and scripted agent verification.";
-    } else {
-      builderNote.innerHTML =
-        "Tip: Use <code>--port=0</code> in CI or multi-agent runs to let the OS assign a free port automatically.";
-    }
-  }
+  setBuilderNote(command, adapter);
 }
 
 if (builderForm) {
@@ -318,21 +495,49 @@ if (builderForm) {
   generateBuilderOutput();
 }
 
-// Output Tabs (CLI Command / Agent Prompt / Blueprint JSON)
+// Accessible Output Tabs (CLI Command / Agent Prompt / Blueprint JSON)
 const outputTabs = Array.from(document.querySelectorAll("[data-output-tab]"));
-outputTabs.forEach((tab) => {
+
+function selectOutputTab(targetTab, { moveFocus = false } = {}) {
+  if (!targetTab) return;
+
+  outputTabs.forEach((el) => {
+    const isActive = el === targetTab;
+    el.classList.toggle("is-active", isActive);
+    el.setAttribute("aria-selected", String(isActive));
+    el.tabIndex = isActive ? 0 : -1;
+    const panelId = el.getAttribute("aria-controls");
+    const panel = panelId ? document.getElementById(panelId) : null;
+    if (panel) panel.hidden = !isActive;
+  });
+
+  if (moveFocus) {
+    targetTab.focus();
+  }
+
+  generateBuilderOutput();
+}
+
+outputTabs.forEach((tab, index) => {
   tab.addEventListener("click", () => {
-    const selected = tab.getAttribute("data-output-tab");
-    outputTabs.forEach((el) => {
-      const isActive = el === tab;
-      el.classList.toggle("is-active", isActive);
-      el.setAttribute("aria-selected", String(isActive));
-      const panelId = el.getAttribute("aria-controls");
-      const panel = panelId ? document.getElementById(panelId) : null;
-      if (panel) panel.hidden = !isActive;
-    });
-    if (selected) {
-      generateBuilderOutput();
+    selectOutputTab(tab);
+  });
+
+  tab.addEventListener("keydown", (event) => {
+    let nextIndex = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % outputTabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + outputTabs.length) % outputTabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = outputTabs.length - 1;
+    }
+
+    if (nextIndex !== null) {
+      event.preventDefault();
+      selectOutputTab(outputTabs[nextIndex], { moveFocus: true });
     }
   });
 });
@@ -346,81 +551,90 @@ const AGENT_RULES = {
     filename: "AGENTS.md",
     content: `# Local CMS Verification with @cms-playground
 
-Use \`@cms-playground\` to verify Joomla extensions and WordPress plugins/themes in a clean local PHP-WASM sandbox (Node.js 24.18+, no local PHP or MySQL required).
+Use \`@cms-playground\` to verify Joomla, WordPress, Drupal, TYPO3, and Kirby projects in a local PHP-WASM sandbox (Node.js 24.18+, no local PHP or MySQL required).
 
 ## Standard Workflows
-- **Boot & auto-mount Joomla extension:**
-  \`npx @cms-playground/cli start --joomla --auto-mount --port=0\`
-- **Boot & auto-mount WordPress plugin/theme:**
-  \`npx @cms-playground/cli start --wp --auto-mount --port=0\`
+- **Start and auto-mount current project (JSON receipt on ephemeral port):**
+  \`npx @cms-playground/cli start --joomla --auto-mount --port=0 --json\`
+  (Replace \`--joomla\` with \`--wp\`, \`--drupal\`, \`--typo3\`, or \`--kirby\`.)
+- **Verify a route in one shot without leaving a server running:**
+  \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\`
 - **Run a headless Blueprint (CI / smoke tests):**
-  \`npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --verbosity=debug\`
-- **Export a portable snapshot:**
+  \`npx @cms-playground/cli run-blueprint --drupal --blueprint=./blueprint.json --json\`
+- **Export a portable snapshot or static build:**
   \`npx @cms-playground/cli build-snapshot --wp --blueprint=./blueprint.json --output=./snapshot.zip\`
-- **Run Joomla native CLI without local PHP:**
+  \`npx @cms-playground/cli publish-static --kirby --output=./dist --clean --fail-on-error\`
+- **Run native CMS CLI without local PHP:**
   \`npx @cms-playground/cli cli --joomla -- user:list\`
+  \`npx @cms-playground/cli cli --typo3 -- cache:flush\`
 
 ## Agent Rules
-1. Always prefer \`--port=0\` or an explicit free port so parallel runs never collide.
-2. Verify HTTP responses (status 200 and zero PHP fatal errors) before claiming a fix works.
-3. Stop background \`cms-playground start\` processes when verification is complete.`,
+1. Pass \`--json\` or set \`CMS_PLAYGROUND_AGENT=1\` for machine-readable \`{ data }\` / \`{ error }\` receipts.
+2. Run \`npx @cms-playground/cli map --json\` or \`npx @cms-playground/cli docs adapter-steps\` for offline schemas.
+3. Run \`npx @cms-playground/cli mcp\` (or \`npx @cms-playground/cli setup agent\`) to control Playgrounds over MCP.`,
   },
   claude: {
     filename: "CLAUDE.md",
     content: `# Claude Code — @cms-playground Guide
 
-When testing Joomla or WordPress code in this repository, use \`npx @cms-playground/cli\` instead of asking the user to start Docker, MAMP, or local PHP.
+When testing Joomla, WordPress, Drupal, TYPO3, or Kirby code in this repository, use \`npx @cms-playground/cli\` or the \`cms-playground\` MCP server instead of asking for Docker or local PHP.
+
+## Setup
+- Install the bundled skill and MCP server: \`npx @cms-playground/cli setup agent --agent claude-code --project --yes\`
+- Generate the project AGENTS.md block: \`npx @cms-playground/cli agents init\`
 
 ## Commands
-- Start Joomla with auto-mounted extension:
-  \`npx @cms-playground/cli start --joomla --auto-mount --port=8790\`
-- Start WordPress with auto-mounted plugin/theme:
-  \`npx @cms-playground/cli start --wp --auto-mount --port=8791\`
-- Headless Blueprint verification:
-  \`npx @cms-playground/cli run-blueprint --wp --blueprint=./blueprint.json\`
-- Joomla CLI commands:
-  \`npx @cms-playground/cli cli --joomla -- cache:clean\`
+- Start with auto-mount: \`npx @cms-playground/cli start --joomla --auto-mount --port=0 --json\`
+- One-shot HTTP check: \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\`
+- Headless Blueprint: \`npx @cms-playground/cli run-blueprint --drupal --blueprint=./blueprint.json --json\`
+- Static export: \`npx @cms-playground/cli publish-static --kirby --output=./dist --clean --fail-on-error\`
+- Native CLI: \`npx @cms-playground/cli cli --typo3 -- cache:flush\`
 
 ## Verification Checklist
-- Confirm \`--auto-mount\` detects the manifest/header cleanly.
-- Fetch the printed local URL and inspect for PHP warnings or fatal errors.
-- Tear down the server process after collecting evidence.`,
+- Confirm \`--auto-mount\` detects your extension, plugin, module, or theme.
+- Check \`fetch\` output or MCP \`fetch_page\` / \`read_php_logs\` for HTTP status and PHP errors.
+- Stop any background \`start_playground\` instance when verification finishes.`,
   },
   cursor: {
     filename: "cms-playground.mdc",
     content: `---
-description: Use @cms-playground to boot disposable Joomla & WordPress PHP-WASM sandboxes for local testing
-globs: ["**/*.php", "**/blueprint.json", "**/*.xml"]
+description: Use @cms-playground to boot Joomla, WordPress, Drupal, TYPO3, and Kirby PHP-WASM sandboxes locally
+globs: ["**/*.php", "**/blueprint.json", "**/*.xml", "**/*.info.yml"]
 alwaysApply: false
 ---
 
 # @cms-playground Testing Rules
 
 - Never assume local PHP, Apache, or MySQL is installed.
-- Boot a disposable sandbox via \`npx @cms-playground/cli start --joomla --auto-mount\` or \`npx @cms-playground/cli start --wp --auto-mount\`.
-- For non-interactive checks, write a \`blueprint.json\` with \`runPHP\` / \`runSql\` / \`setSiteOption\` steps and execute \`npx @cms-playground/cli run-blueprint\`.
-- Use \`--verbosity=debug\` when diagnosing boot or mount failures.`,
+- Check available adapters and schemas offline with \`npx @cms-playground/cli map --json\`.
+- Verify routes in one command with \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\` (swap \`--wp\` for \`--joomla\`, \`--drupal\`, \`--typo3\`, or \`--kirby\`).
+- For non-interactive setup, run \`npx @cms-playground/cli run-blueprint\` with a \`blueprint.json\` validated against \`npx @cms-playground/cli docs adapter-steps\`.
+- Pass \`--cwd=<dir>\` when running from outside the extension directory and \`--verbosity=debug\` when diagnosing boot failures.`,
   },
   skill: {
     filename: "SKILL.md",
     content: `---
-name: cms-playground-testing
-description: Boot disposable Joomla and WordPress instances in PHP-WASM using @cms-playground to test extensions, plugins, themes, and Blueprints locally.
+name: cms-playground
+description: Run Joomla, WordPress, Drupal, TYPO3, and Kirby locally in WebAssembly (@php-wasm/node) with zero server or database setup.
 ---
 
-# @cms-playground Testing Skill
+# @cms-playground Skill
+
+Install directly with \`npx @cms-playground/cli setup agent\` instead of copying by hand.
 
 ## Quick Commands
-- \`npx @cms-playground/cli list\` — inspect available CMS adapters and PHP versions
-- \`npx @cms-playground/cli start --joomla --auto-mount\` — mount and discover a local Joomla extension
-- \`npx @cms-playground/cli start --wp --auto-mount\` — mount and activate a local WordPress plugin or theme
-- \`npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json\` — headless verification
-- \`npx @cms-playground/cli build-snapshot --wp --output=./snapshot.zip\` — export a configured site archive
+- \`npx @cms-playground/cli list --json\` to inspect all five CMS adapters and PHP versions
+- \`npx @cms-playground/cli start --joomla --auto-mount --port=0 --json\` to start a sandbox
+- \`npx @cms-playground/cli fetch / --drupal --auto-mount --verify-status=200 --fail-on-php-error --json\` for one-shot verification
+- \`npx @cms-playground/cli run-blueprint --wp --blueprint=./blueprint.json --json\` for headless Blueprints
+- \`npx @cms-playground/cli publish-static --kirby --output=./dist --clean --fail-on-error\` for static export
+- \`npx @cms-playground/cli cli --typo3 -- cache:flush\` for native CMS CLI passthrough
+- \`npx @cms-playground/cli mcp\` to expose Playgrounds over stdio MCP
 
 ## Guardrails
-1. Read \`docs/BLUEPRINTS.md\` before authoring custom Blueprint steps.
-2. Verify rendered pages or CLI exit codes before reporting success.
-3. Shut down any background \`start\` process once testing finishes.`,
+1. Pass \`--json\` (or \`CMS_PLAYGROUND_AGENT=1\`) for structured receipts and exit codes.
+2. Run \`npx @cms-playground/cli docs adapter-steps\` before authoring CMS-specific Blueprint steps.
+3. Use \`--reset\` with \`--site=<dir>\` to re-initialize persistent sites cleanly.`,
   },
 };
 
