@@ -474,9 +474,10 @@ export function renderCacheList(summary, { cms = null, color = false } = {}) {
   }
 
   lines.push('');
+  const maxNameWidth = Math.max(14, ...summary.buckets.map((b) => b.name.length));
   for (const bucket of summary.buckets) {
     const brand = CMS_BRANDS[bucket.name];
-    const nameLabel = bucket.name.padEnd(14);
+    const nameLabel = bucket.name.padEnd(maxNameWidth);
     const styledName = brand ? palette.fg256(brand.colorCode, nameLabel) : nameLabel;
     const filesLabel = `${String(bucket.files).padStart(5)} file(s)`;
     const sizeLabel = formatBytes(bucket.bytes);
