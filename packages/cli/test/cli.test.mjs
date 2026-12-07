@@ -367,4 +367,44 @@ describe('@cms-playground/cli run() command dispatch', () => {
 
     assert.throws(() => parseCliArgs(['publish-static', '--wp', '--max-pages=0']), /Invalid --max-pages/);
   });
+
+  it('returns non-zero exit code on publish-static --fail-on-error when crawl errors occur', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-cli-publish-fail-'));
+    try {
+      const siteDir = join(workDir, 'site');
+      const outDir = join(workDir, 'dist');
+      mkdirSync(siteDir, { recursive: true });
+      writeFileSync(join(siteDir, 'wp-config.php'), "<?php\ndefine('WP_DEBUG', false);\n");
+      writeFileSync(
+        join(siteDir, 'index.php'),
+        `<?php
+$uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if ($uri === '/broken-page') {
+  http_response_code(404);
+  header('Content-Type: text/html; charset=utf-8');
+  echo '<html><body>Not Found</body></html>';
+  exit;
+}
+header('Content-Type: text/html; charset=utf-8');
+echo '<html><body><a href="/broken-page">Broken</a></body></html>';
+`
+      );
+
+      const okRun = await captureLogs(() =>
+        run(['publish-static', '--wp', `--site=${siteDir}`, `--output=${outDir}`, '--json'])
+      );
+      assert.equal(okRun.result, EXIT_CODES.OK);
+      const okPayload = JSON.parse(okRun.output);
+      assert.equal(okPayload.data.errors.length, 1);
+
+      const failRun = await captureLogs(() =>
+        run(['publish-static', '--wp', `--site=${siteDir}`, `--output=${outDir}`, '--fail-on-error', '--json'])
+      );
+      assert.equal(failRun.result, EXIT_CODES.UNKNOWN);
+      const failPayload = JSON.parse(failRun.output);
+      assert.equal(failPayload.data.errors[0].path, '/broken-page');
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });
