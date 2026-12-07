@@ -16,6 +16,16 @@ export {
   formatJsonPointer,
   toErrorPayload,
 } from './errors.js';
+export { createOverlayFsMountHandler, removeDirForce } from './overlay-fs.js';
+export {
+  PREPARED_CACHE_SCHEMA_VERSION,
+  PREPARED_META_FILE,
+  commitPreparedSite,
+  createPreparedStagingDir,
+  findPreparedSite,
+  fingerprintFiles,
+  getPreparedSiteDir,
+} from './prepared-cache.js';
 export {
   DOCUMENT_ROOT,
   bootPhp,
