@@ -1,9 +1,18 @@
 #!/usr/bin/env node
 
-import { run, wantsJsonOutput } from '../src/runner.js';
+import { isAgentMode, run, wantsJsonOutput } from '../src/runner.js';
+import { formatError, resolveColorSupport } from '../src/ui.js';
 
 const argv = process.argv.slice(2);
 const jsonMode = wantsJsonOutput(argv, process.env);
+
+function stderrColorEnabled() {
+  return resolveColorSupport({
+    env: process.env,
+    isTTY: Boolean(process.stderr?.isTTY),
+    agentMode: isAgentMode(process.env),
+  });
+}
 
 function flushAndExit(code) {
   let pending = 2;
@@ -28,7 +37,7 @@ const onCancel = async (signal) => {
   if (jsonMode) {
     process.stderr.write(`${JSON.stringify(toErrorPayload(err))}\n`);
   } else {
-    process.stderr.write(`Error: ${err.message}\n`);
+    process.stderr.write(`${formatError(err, { color: stderrColorEnabled() })}\n`);
   }
 
   flushAndExit(EXIT_CODES.CANCELLED);
@@ -56,7 +65,7 @@ try {
   if (jsonMode) {
     process.stderr.write(`${JSON.stringify(toErrorPayload(classified))}\n`);
   } else {
-    process.stderr.write(`Error: ${classified.message}\n`);
+    process.stderr.write(`${formatError(classified, { color: stderrColorEnabled() })}\n`);
   }
 
   flushAndExit(classified.exitCode);

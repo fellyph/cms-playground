@@ -14,6 +14,7 @@ import { resolve } from 'node:path';
 import { getAdapter, listAdapters, registerAdapter } from '@cms-playground/core/adapter';
 import { EXIT_CODES, PlaygroundError } from '@cms-playground/core/errors';
 import { parseMountSpec } from '@cms-playground/core/runtime';
+import { createUi } from './ui.js';
 
 const BUILTIN_ADAPTER_ALIASES = Object.freeze({
   joomla: 'joomla',
@@ -564,20 +565,6 @@ function emitJson(data) {
   console.log(JSON.stringify({ data }));
 }
 
-function formatBytes(bytes) {
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  const units = ['KB', 'MB', 'GB'];
-  let value = bytes / 1024;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx += 1;
-  }
-  return `${value.toFixed(1)} ${units[idx]}`;
-}
-
 /**
  * Main CLI entrypoint.
  */
@@ -603,6 +590,23 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   const baseDir = options.cwd ?? resolve(cwd);
   const effectiveQuiet = options.quiet || options.json;
+  const ui = createUi({
+    env,
+    stream: process.stdout,
+    noColor: options.noColor,
+    agentMode: options.agentMode,
+    quiet: effectiveQuiet,
+    verbosity: options.verbosity,
+  });
+  const createStderrUi = () =>
+    createUi({
+      env,
+      stream: process.stderr,
+      noColor: options.noColor,
+      agentMode: options.agentMode,
+      quiet: effectiveQuiet,
+      verbosity: options.verbosity,
+    });
 
   if (options.help || !command) {
     if (options.json) {
@@ -673,11 +677,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         })),
       });
     } else {
-      for (const adapter of adapters) {
-        console.log(
-          `--${adapter.name.padEnd(10)} ${adapter.label.padEnd(12)} PHP: ${adapter.supportedPhp.join(', ')} (default ${adapter.defaultPhp})`
-        );
-      }
+      console.log(ui.renderList(adapters));
     }
 
     return EXIT_CODES.OK;
@@ -706,17 +706,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       if (options.json) {
         emitJson(summary);
       } else if (!options.quiet) {
-        console.log(`Cache root: ${summary.root}`);
-        if (summary.buckets.length === 0) {
-          console.log(cms ? `No cached files for --${cms}.` : 'Cache is empty.');
-        } else {
-          for (const bucket of summary.buckets) {
-            console.log(
-              `  ${bucket.name.padEnd(14)} ${String(bucket.files).padStart(5)} file(s)  ${formatBytes(bucket.bytes)}`
-            );
-          }
-          console.log(`Total: ${summary.totalFiles} file(s), ${formatBytes(summary.totalBytes)}`);
-        }
+        console.log(ui.renderCacheList(summary, { cms }));
       }
 
       return EXIT_CODES.OK;
@@ -728,14 +718,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       if (options.json) {
         emitJson(result);
       } else if (!options.quiet) {
-        if (!result.cleared) {
-          console.log(cms ? `No cached files for --${cms}.` : 'Cache is already empty.');
-        } else {
-          const scope = cms ? `--${cms} cache` : 'cache';
-          console.log(
-            `Cleared ${scope} (${result.removedFiles} file(s), ${formatBytes(result.freedBytes)} freed).`
-          );
-        }
+        console.log(ui.renderCacheClear(result, { cms }));
       }
 
       return EXIT_CODES.OK;
@@ -856,22 +839,33 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         }
       : null;
 
-    const instance = await startPlayground({
-      adapter,
-      version: cmsVersion,
-      phpVersion: options.php,
-      port: options.port,
-      host: options.host,
-      site: resolvedSite,
-      reset: options.reset,
-      mountsBeforeInstall: options.mountsBeforeInstall,
-      mounts: options.mounts,
-      autoMount: resolvedAutoMount,
-      blueprintSource: resolvedBlueprint,
-      publishStatic: publishStaticConfig,
-      verbosity: options.verbosity,
-      quiet: effectiveQuiet,
-    });
+    const bootStarted = performance.now();
+    const reporter = ui.createProgressReporter();
+    let instance;
+    try {
+      instance = await startPlayground({
+        adapter,
+        version: cmsVersion,
+        phpVersion: options.php,
+        port: options.port,
+        host: options.host,
+        site: resolvedSite,
+        reset: options.reset,
+        mountsBeforeInstall: options.mountsBeforeInstall,
+        mounts: options.mounts,
+        autoMount: resolvedAutoMount,
+        blueprintSource: resolvedBlueprint,
+        publishStatic: publishStaticConfig,
+        verbosity: options.verbosity,
+        quiet: effectiveQuiet,
+        log: effectiveQuiet ? () => {} : reporter.log,
+      });
+    } catch (error) {
+      reporter.fail();
+      throw error;
+    }
+    const durationMs = performance.now() - bootStarted;
+    reporter.stop();
 
     if (options.json) {
       emitJson({
@@ -888,17 +882,14 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       });
     } else if (!options.quiet) {
       console.log('');
-      console.log(`${adapter.label} ${instance.version} (PHP ${instance.phpVersion}) is running:`);
-      console.log(`  Site:  ${instance.url}/`);
-      console.log(`  Admin: ${instance.adminUrl}`);
-      console.log(`  Login: ${instance.username} / ${instance.password}`);
-      if (instance.publishUrl) {
-        console.log(`  Publish: POST ${instance.publishUrl} -> ${instance.publishOutputDir}`);
-      }
-      console.log('Press Ctrl+C to stop.');
+      console.log(ui.renderStartBanner({ adapter, instance, durationMs, siteDir: resolvedSite }));
+      reporter.startRequestLogging();
     }
 
     const shutdown = async () => {
+      if (!effectiveQuiet) {
+        console.log(`\n${ui.palette.dim(`Stopping ${adapter.label} playground...`)}`);
+      }
       try {
         await instance.close();
       } finally {
@@ -914,19 +905,40 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'run-blueprint') {
     const { runBlueprintHeadless } = await import('@cms-playground/core/server');
-    const result = await runBlueprintHeadless({
-      adapter,
-      blueprintSource: resolvedBlueprint,
-      version: cmsVersion,
-      phpVersion: options.php,
-      site: resolvedSite,
-      reset: options.reset,
-      mountsBeforeInstall: options.mountsBeforeInstall,
-      mounts: options.mounts,
-      autoMount: resolvedAutoMount,
-      verbosity: options.verbosity,
-      quiet: effectiveQuiet,
-    });
+    const started = performance.now();
+    if (!effectiveQuiet && resolvedBlueprint) {
+      console.log(
+        ui.renderCmsHeader({
+          adapter,
+          action: 'Running blueprint',
+          version: cmsVersion ?? adapter.defaultVersion,
+          phpVersion: options.php ?? adapter.defaultPhp,
+        })
+      );
+    }
+    const reporter = ui.createProgressReporter();
+    let result;
+    try {
+      result = await runBlueprintHeadless({
+        adapter,
+        blueprintSource: resolvedBlueprint,
+        version: cmsVersion,
+        phpVersion: options.php,
+        site: resolvedSite,
+        reset: options.reset,
+        mountsBeforeInstall: options.mountsBeforeInstall,
+        mounts: options.mounts,
+        autoMount: resolvedAutoMount,
+        verbosity: options.verbosity,
+        quiet: effectiveQuiet,
+        log: effectiveQuiet ? () => {} : reporter.log,
+      });
+    } catch (error) {
+      reporter.fail();
+      throw error;
+    }
+    reporter.stop();
+    const durationMs = performance.now() - started;
 
     if (options.json) {
       emitJson({
@@ -937,9 +949,8 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         mounts: result.mounts,
       });
     } else if (!options.quiet) {
-      console.log(
-        `Ran ${result.stepsRun} blueprint step(s) on ${adapter.label} ${result.version} (PHP ${result.phpVersion}).`
-      );
+      const summary = `Ran ${result.stepsRun} blueprint step(s) on ${adapter.label} ${result.version} (PHP ${result.phpVersion}).`;
+      console.log(`${ui.palette.green(summary)} ${ui.palette.dim(`(${ui.formatDuration(durationMs)})`)}`);
     }
 
     return EXIT_CODES.OK;
@@ -947,20 +958,41 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'build-snapshot') {
     const { buildSnapshot } = await import('@cms-playground/core/server');
-    const result = await buildSnapshot({
-      adapter,
-      outputPath: resolvedOutput,
-      blueprintSource: resolvedBlueprint,
-      version: cmsVersion,
-      phpVersion: options.php,
-      site: resolvedSite,
-      reset: options.reset,
-      mountsBeforeInstall: options.mountsBeforeInstall,
-      mounts: options.mounts,
-      autoMount: resolvedAutoMount,
-      verbosity: options.verbosity,
-      quiet: effectiveQuiet,
-    });
+    const started = performance.now();
+    if (!effectiveQuiet && resolvedOutput) {
+      console.log(
+        ui.renderCmsHeader({
+          adapter,
+          action: 'Building snapshot',
+          version: cmsVersion ?? adapter.defaultVersion,
+          phpVersion: options.php ?? adapter.defaultPhp,
+        })
+      );
+    }
+    const reporter = ui.createProgressReporter();
+    let result;
+    try {
+      result = await buildSnapshot({
+        adapter,
+        outputPath: resolvedOutput,
+        blueprintSource: resolvedBlueprint,
+        version: cmsVersion,
+        phpVersion: options.php,
+        site: resolvedSite,
+        reset: options.reset,
+        mountsBeforeInstall: options.mountsBeforeInstall,
+        mounts: options.mounts,
+        autoMount: resolvedAutoMount,
+        verbosity: options.verbosity,
+        quiet: effectiveQuiet,
+        log: effectiveQuiet ? () => {} : reporter.log,
+      });
+    } catch (error) {
+      reporter.fail();
+      throw error;
+    }
+    reporter.stop();
+    const durationMs = performance.now() - started;
 
     if (options.json) {
       emitJson({
@@ -972,7 +1004,9 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         mounts: result.mounts,
       });
     } else if (!options.quiet) {
-      console.log(`Snapshot written to ${result.outputPath} (${result.bytes} bytes).`);
+      const summary = `Snapshot written to ${result.outputPath} (${result.bytes} bytes).`;
+      console.log(ui.palette.green(summary));
+      console.log(ui.palette.dim(`Size: ${ui.formatBytes(result.bytes)}  Time: ${ui.formatDuration(durationMs)}`));
     }
 
     return EXIT_CODES.OK;
@@ -985,25 +1019,44 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         ? resolve(baseDir, options.publishStatic)
         : resolve(baseDir, './dist'));
 
-    const result = await publishStatic({
-      adapter,
-      outputDir,
-      target: options.target,
-      baseUrl: options.baseUrl,
-      clean: options.clean,
-      maxPages: options.maxPages,
-      exclude: options.exclude,
-      blueprintSource: resolvedBlueprint,
-      version: cmsVersion,
-      phpVersion: options.php,
-      site: resolvedSite,
-      reset: options.reset,
-      mountsBeforeInstall: options.mountsBeforeInstall,
-      mounts: options.mounts,
-      autoMount: resolvedAutoMount,
-      verbosity: options.verbosity,
-      quiet: effectiveQuiet,
-    });
+    if (!effectiveQuiet) {
+      console.log(
+        ui.renderCmsHeader({
+          adapter,
+          action: 'Publishing static site',
+          version: cmsVersion ?? adapter.defaultVersion,
+          phpVersion: options.php ?? adapter.defaultPhp,
+        })
+      );
+    }
+    const reporter = ui.createProgressReporter();
+    let result;
+    try {
+      result = await publishStatic({
+        adapter,
+        outputDir,
+        target: options.target,
+        baseUrl: options.baseUrl,
+        clean: options.clean,
+        maxPages: options.maxPages,
+        exclude: options.exclude,
+        blueprintSource: resolvedBlueprint,
+        version: cmsVersion,
+        phpVersion: options.php,
+        site: resolvedSite,
+        reset: options.reset,
+        mountsBeforeInstall: options.mountsBeforeInstall,
+        mounts: options.mounts,
+        autoMount: resolvedAutoMount,
+        verbosity: options.verbosity,
+        quiet: effectiveQuiet,
+        log: effectiveQuiet ? () => {} : reporter.log,
+      });
+    } catch (error) {
+      reporter.fail();
+      throw error;
+    }
+    reporter.stop();
 
     if (options.json) {
       emitJson({
@@ -1025,18 +1078,20 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       });
     } else if (!options.quiet) {
       const dest = result.url ?? result.outputDir ?? result.target;
-      console.log(
+      const summary =
         `Published ${adapter.label} ${result.version} static site to ${dest} ` +
-        `(${result.pages} page(s), ${result.assets} asset(s), ${result.bytes} bytes, ${result.durationMs} ms).`
-      );
+        `(${result.pages} page(s), ${result.assets} asset(s), ${result.bytes} bytes, ${result.durationMs} ms).`;
+      console.log(ui.palette.green(summary));
       if (result.warnings?.length > 0) {
-        console.log(`Warnings: ${result.warnings.length} (see .cms-playground-manifest.json for details).`);
+        const warnLine = `Warnings: ${result.warnings.length} (see .cms-playground-manifest.json for details).`;
+        console.log(ui.palette.yellow(warnLine));
       }
       if (result.errors?.length > 0) {
-        console.error(`Crawl errors: ${result.errors.length} broken internal link(s) detected:`);
+        const stderrUi = createStderrUi();
+        console.error(stderrUi.palette.red(`Crawl errors: ${result.errors.length} broken internal link(s) detected:`));
         for (const err of result.errors.slice(0, 10)) {
           const from = err.referrer ? ` (from ${err.referrer})` : '';
-          console.error(`  - ${err.path}: ${err.message}${from}`);
+          console.error(stderrUi.palette.red(`  - ${err.path}: ${err.message}${from}`));
         }
       }
     }
@@ -1050,21 +1105,30 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'cli') {
     const { runCmsCli } = await import('@cms-playground/core/server');
-    const { exitCode, stdout, stderr, version, phpVersion } = await runCmsCli({
-      adapter,
-      args: passthrough,
-      site: resolvedSite,
-      reset: options.reset,
-      version: cmsVersion,
-      phpVersion: options.php,
-      mountsBeforeInstall: options.mountsBeforeInstall,
-      mounts: options.mounts,
-      autoMount: resolvedAutoMount,
-      blueprintSource: resolvedBlueprint,
-      verbosity: options.verbosity,
-      quiet: effectiveQuiet,
-      log: effectiveQuiet ? () => {} : (msg) => console.error(msg),
-    });
+    const stderrReporter = createStderrUi().createProgressReporter();
+    let cliResult;
+    try {
+      cliResult = await runCmsCli({
+        adapter,
+        args: passthrough,
+        site: resolvedSite,
+        reset: options.reset,
+        version: cmsVersion,
+        phpVersion: options.php,
+        mountsBeforeInstall: options.mountsBeforeInstall,
+        mounts: options.mounts,
+        autoMount: resolvedAutoMount,
+        blueprintSource: resolvedBlueprint,
+        verbosity: options.verbosity,
+        quiet: effectiveQuiet,
+        log: effectiveQuiet ? () => {} : stderrReporter.log,
+      });
+    } catch (error) {
+      stderrReporter.fail();
+      throw error;
+    }
+    stderrReporter.stop();
+    const { exitCode, stdout, stderr, version, phpVersion } = cliResult;
 
     if (options.json) {
       emitJson({
@@ -1090,25 +1154,34 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'fetch') {
     const { fetchPlaygroundPage } = await import('./fetch.js');
-    const { result } = await fetchPlaygroundPage({
-      adapter,
-      path: subcommand ?? '/',
-      version: cmsVersion,
-      phpVersion: options.php,
-      site: resolvedSite,
-      mountsBeforeInstall: options.mountsBeforeInstall,
-      mounts: options.mounts,
-      autoMount: resolvedAutoMount,
-      blueprintSource: resolvedBlueprint,
-      verbosity: options.verbosity,
-      quiet: effectiveQuiet,
-      showStatus: options.status,
-      showHeaders: options.headers,
-      outputPath: resolvedOutput,
-      verifyStatus: options.verifyStatus,
-      failOnPhpError: options.failOnPhpError,
-      log: effectiveQuiet ? () => {} : (msg) => console.error(msg),
-    });
+    const stderrReporter = createStderrUi().createProgressReporter();
+    let fetched;
+    try {
+      fetched = await fetchPlaygroundPage({
+        adapter,
+        path: subcommand ?? '/',
+        version: cmsVersion,
+        phpVersion: options.php,
+        site: resolvedSite,
+        mountsBeforeInstall: options.mountsBeforeInstall,
+        mounts: options.mounts,
+        autoMount: resolvedAutoMount,
+        blueprintSource: resolvedBlueprint,
+        verbosity: options.verbosity,
+        quiet: effectiveQuiet,
+        showStatus: options.status,
+        showHeaders: options.headers,
+        outputPath: resolvedOutput,
+        verifyStatus: options.verifyStatus,
+        failOnPhpError: options.failOnPhpError,
+        log: effectiveQuiet ? () => {} : stderrReporter.log,
+      });
+    } catch (error) {
+      stderrReporter.fail();
+      throw error;
+    }
+    stderrReporter.stop();
+    const { result } = fetched;
 
     if (options.json) {
       emitJson(result);
