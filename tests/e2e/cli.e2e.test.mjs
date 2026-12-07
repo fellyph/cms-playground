@@ -1057,3 +1057,65 @@ describe('CLI E2E: fetch one-shot HTTP verification', () => {
     }
   });
 });
+
+describe('CLI E2E: publish-static --fail-on-error', () => {
+  it('exits with code 1 when crawl errors occur under --fail-on-error and 0 without it', async () => {
+    const tmp = createTempDir('e2e-publish-fail-');
+    try {
+      const siteDir = join(tmp.dir, 'site');
+      const outDir = join(tmp.dir, 'dist');
+      mkdirSync(siteDir, { recursive: true });
+      createMockWordPressSite(siteDir);
+      writeFileSync(
+        join(siteDir, 'index.php'),
+        `<?php
+$uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if ($uri === '/broken-page') {
+  http_response_code(404);
+  header('Content-Type: text/html; charset=utf-8');
+  echo '<html><body>Not Found</body></html>';
+  exit;
+}
+header('Content-Type: text/html; charset=utf-8');
+echo '<html><body><a href="/broken-page">Broken</a></body></html>';
+`
+      );
+
+      const failHumanRes = await runCliProcess([
+        'publish-static',
+        '--wp',
+        `--site=${siteDir}`,
+        `--output=${outDir}`,
+        '--fail-on-error',
+      ]);
+      assert.equal(failHumanRes.exitCode, 1);
+      assert.match(failHumanRes.stderr, /broken internal link/i);
+      assert.match(failHumanRes.stderr, /\/broken-page/);
+
+      const failJsonRes = await runCliProcess([
+        'publish-static',
+        '--wp',
+        `--site=${siteDir}`,
+        `--output=${outDir}`,
+        '--fail-on-error',
+        '--json',
+      ]);
+      assert.equal(failJsonRes.exitCode, 1);
+      const failPayload = JSON.parse(failJsonRes.stdout.trim());
+      assert.equal(failPayload.data.errors.length, 1);
+      assert.equal(failPayload.data.errors[0].path, '/broken-page');
+      assert.equal(failPayload.data.errors[0].status, 404);
+
+      const okRes = await runCliProcess([
+        'publish-static',
+        '--wp',
+        `--site=${siteDir}`,
+        `--output=${outDir}`,
+        '--json',
+      ]);
+      assert.equal(okRes.exitCode, 0, okRes.stderr);
+    } finally {
+      tmp.cleanup();
+    }
+  });
+});
