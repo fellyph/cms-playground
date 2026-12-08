@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { getAdapter, listAdapters, registerAdapter } from '@cms-playground/core/adapter';
 import { EXIT_CODES, PlaygroundError } from '@cms-playground/core/errors';
 import { parseMountSpec } from '@cms-playground/core/runtime';
+import { buildCliMap, findCommandHelp, renderCommandHelp, renderGlobalHelp } from './map.js';
 import { loadProjectConfig } from './project-config.js';
 import { createUi } from './ui.js';
 
@@ -67,101 +68,7 @@ export async function ensureAllBuiltinAdapters() {
 
 const VERBOSITY_LEVELS = ['quiet', 'normal', 'debug'];
 
-export const HELP_TEXT = `
-@cms-playground/cli — Run PHP CMSs locally in WebAssembly with zero setup
-
-Usage:
-  cms-playground start          --joomla[=<version>] [options]
-  cms-playground start          --wp[=<version>]     [options]
-  cms-playground start          --drupal[=<version>] [options]
-  cms-playground start          --typo3[=<version>]  [options]
-  cms-playground start          --kirby[=<version>]  [options]
-  cms-playground run-blueprint  --joomla --blueprint=<file|url> [options]
-  cms-playground build-snapshot --joomla --output=./snapshot.zip [options]
-  cms-playground publish-static --joomla [--output=./dist] [--base-url=<url>] [options]
-  cms-playground cli            --joomla [options] -- <cms-cli-args...>
-  cms-playground fetch          [path] --joomla [options]
-  cms-playground setup agent    [--agent <id>] [--project] [--yes] [--skip-mcp] [--dry-run]
-  cms-playground agents init    [--cwd=<path>] [--dry-run] [--json]
-  cms-playground cache          <path|ls|clear> [--joomla|--wp|...] [--json]
-  cms-playground mcp            [--cwd=<path>]
-  cms-playground docs           [query...] [--all] [--json]
-  cms-playground list
-  cms-playground map            [--json | --paths]
-
-Commands:
-  start           Boot a CMS in PHP-WASM and start a local HTTP server
-  run-blueprint   Run a Blueprint headlessly without starting an HTTP server
-  build-snapshot  Boot a CMS, optionally run a Blueprint, and export a .zip snapshot
-  publish-static  Boot a CMS headlessly and export/publish a static version of the site
-  cli             Run the CMS's native CLI (e.g. cli/joomla.php) in PHP-WASM
-  fetch           One-shot HTTP request and verification against a booted CMS route
-  setup agent     Install the bundled Agent Skill and configure MCP for coding agents
-  agents init     Scaffold or update the @cms-playground block in AGENTS.md
-  cache           Inspect or clear the local CMS bundle cache (path, ls, clear)
-  mcp             Start a local stdio MCP server for coding agents
-  docs            Search bundled documentation offline (list, query, or print full topic)
-  list            Show registered CMS adapters and supported PHP versions
-  map             Output a machine-readable catalog of commands, adapters, and Blueprint steps
-
-CMS Selection (pick one):
-  --joomla[=<ver>]   Run Joomla (default: latest, e.g. --joomla or --joomla=6.2)
-  --wp[=<ver>]       Run WordPress (default: latest, e.g. --wp or --wp=6.7)
-  --drupal[=<ver>]   Run Drupal (default: latest, e.g. --drupal or --drupal=11.4.13)
-  --typo3[=<ver>]    Run TYPO3 (default: 13, e.g. --typo3 or --typo3=13.4)
-  --kirby[=<ver>]    Run Kirby (default: latest, e.g. --kirby or --kirby=5.6.4)
-
-Options:
-  --php=<version>                PHP version (e.g. 8.3, 8.4, 8.5)
-  --port=<number>                Local HTTP port (default: 8790, 0 for ephemeral)
-  --host=<address>               Bind address (default: 127.0.0.1)
-  --ready-file=<path>            Atomically write JSON ready receipt to <path> when listening
-  --login                        Enable local /__login auto-login endpoint on start
-  --open                         Open the local site (or /__login) URL in your default browser on start
-  --site=<dir>                   Mount an existing local site directory instead of a fresh bundle
-  --reset                        Re-initialize a persistent --site directory from a fresh bundle
-  --blueprint=<src>              Blueprint JSON file path or URL to execute after boot
-  --output=<path>                Output path (.zip for build-snapshot, directory for publish-static)
-  --publish-static[=<dir>]       Enable static publishing on start via /__publish (default dir: ./dist)
-  --base-url=<url>               Canonical production base URL for static export (default: relative paths)
-  --target=<name>                Static publish target (default: local)
-  --clean                        Remove stale files from previous static publish manifest
-  --fail-on-error                Exit non-zero if static crawl encounters broken internal links
-  --max-pages=<number>           Maximum HTML pages to crawl during static export (default: 500)
-  --exclude=<prefix>             Additional URL prefix to skip during static export (repeatable)
-  --mount=<src:vfs>              Mount a host folder into VFS after configure (repeatable)
-  --mount-before-install=<s:v>   Mount a host folder into VFS before configure (repeatable)
-  --auto-mount[=dir]             Auto-detect and mount a local CMS extension, theme, or content directory (default: CWD)
-  --cwd=<path>                   Resolve relative paths (--site, --blueprint, --mount, --auto-mount, --output) from <path>
-  --json                         Emit machine-readable JSON receipts to stdout and structured errors to stderr
-  --paths                        Print canonical command invocations one per line (for map)
-  --verbosity=<level>            Logging level: quiet, normal, debug (default: normal)
-  --quiet                        Alias for --verbosity=quiet
-  -h, --help                     Show this help message
-
-Environment:
-  CMS_PLAYGROUND_AGENT=1 | CI=1  Enable agent mode (--json, non-interactive, no ANSI colors)
-
-Setup Agent Options (cms-playground setup agent):
-  --agent <id>                   Target agent (auto, all, claude-code, cursor, codex, vscode, antigravity, generic)
-  -p, --project                  Install skill and MCP config into the current project
-  -y, --yes                      Skip confirmation prompts
-  --skip-mcp                     Install the bundled skill without writing MCP config
-  --dry-run                      Preview planned file and config changes without writing
-  --force                        Overwrite locally modified skill files
-
-Fetch Options (cms-playground fetch [path]):
-  --status                       Report HTTP status line only
-  --headers                      Include HTTP response headers
-  --summary                      Extract HTML <title> and bounded text excerpt without dumping raw HTML
-  --body                         Print response body to stdout (and include body in --json)
-  --method=<verb>                HTTP method (default: GET)
-  --header=<name: value>         Custom HTTP request header (repeatable)
-  --data=<payload>               HTTP request body payload (for POST, PUT, PATCH)
-  --output=<file>                Write response body to a file
-  --verify-status=<code>         Exit non-zero if HTTP status does not equal <code>
-  --fail-on-php-error            Exit non-zero if PHP warnings, notices, or fatal errors are detected
-`.trim();
+export const HELP_TEXT = renderGlobalHelp(buildCliMap());
 
 /**
  * Returns true when running in agent mode (CMS_PLAYGROUND_AGENT=1 or CI=1).
@@ -685,10 +592,29 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     });
 
   if (options.help || !command) {
+    const cliMap = buildCliMap();
+    const cmdDef = options.help && command ? findCommandHelp(cliMap, command, subcommand) : null;
+
+    if (cmdDef) {
+      const commandHelp = renderCommandHelp(cmdDef);
+      if (options.json) {
+        emitJson({
+          command: cmdDef.id,
+          usage: cmdDef.usage,
+          description: cmdDef.description,
+          flags: cmdDef.flags,
+          help: commandHelp,
+        });
+      } else {
+        console.log(commandHelp);
+      }
+      return EXIT_CODES.OK;
+    }
+
     if (options.json) {
       emitJson({
         help: HELP_TEXT,
-        commands: ['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'cli', 'fetch', 'setup agent', 'agents init', 'cache', 'mcp', 'docs', 'list', 'map'],
+        commands: cliMap.commands.map((c) => c.id),
       });
     } else {
       console.log(HELP_TEXT);
