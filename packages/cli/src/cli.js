@@ -17,6 +17,12 @@ export { extractPhpErrors, fetchPlaygroundPage } from './fetch.js';
 export { buildCliMap, buildCliPaths } from './map.js';
 export { MCP_TOOLS, createMcpServer, runMcpServer } from './mcp.js';
 export {
+  PROJECT_CONFIG_FILENAME,
+  findProjectConfigPath,
+  loadProjectConfig,
+  validateProjectConfig,
+} from './project-config.js';
+export {
   CMS_BRANDS,
   formatError,
   getCmsBrand,
