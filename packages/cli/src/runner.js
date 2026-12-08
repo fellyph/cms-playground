@@ -9,8 +9,8 @@
 //   cms-playground setup agent    [--agent <id>] [--project] [--yes] [--skip-mcp] [--dry-run]
 //   cms-playground list
 
-import { existsSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { getAdapter, listAdapters, registerAdapter } from '@cms-playground/core/adapter';
 import { EXIT_CODES, PlaygroundError } from '@cms-playground/core/errors';
 import { parseMountSpec } from '@cms-playground/core/runtime';
@@ -113,8 +113,9 @@ CMS Selection (pick one):
 
 Options:
   --php=<version>                PHP version (e.g. 8.3, 8.4, 8.5)
-  --port=<number>                Local HTTP port (default: 8790)
+  --port=<number>                Local HTTP port (default: 8790, 0 for ephemeral)
   --host=<address>               Bind address (default: 127.0.0.1)
+  --ready-file=<path>            Atomically write JSON ready receipt to <path> when listening
   --login                        Enable local /__login auto-login endpoint on start
   --open                         Open the local site (or /__login) URL in your default browser on start
   --site=<dir>                   Mount an existing local site directory instead of a fresh bundle
@@ -249,6 +250,7 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     portExplicit: false,
     host: '127.0.0.1',
     hostExplicit: false,
+    readyFile: null,
     site: null,
     reset: false,
     blueprint: null,
@@ -477,6 +479,9 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
         case 'host':
           options.host = nextValue();
           options.hostExplicit = true;
+          break;
+        case 'ready-file':
+          options.readyFile = nextValue();
           break;
         case 'site':
           options.site = nextValue();
@@ -1015,20 +1020,41 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     const durationMs = performance.now() - bootStarted;
     reporter.stop();
 
+    const startReceipt = {
+      url: instance.url,
+      adminUrl: instance.adminUrl,
+      port: instance.port,
+      host: effectiveHostOption,
+      ...(instance.loginUrl ? { loginUrl: instance.loginUrl } : {}),
+      ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
+      username: instance.username,
+      password: instance.password,
+      cms: adapter.name,
+      version: instance.version,
+      phpVersion: instance.phpVersion,
+      mounts: instance.mounts,
+      pid: process.pid,
+    };
+
+    const readyFilePath = options.readyFile ? resolve(baseDir, options.readyFile) : null;
+    const cleanupReadyFile = () => {
+      if (readyFilePath) {
+        try {
+          rmSync(readyFilePath, { force: true });
+        } catch {}
+      }
+    };
+    if (readyFilePath) {
+      const readyDir = dirname(readyFilePath);
+      mkdirSync(readyDir, { recursive: true });
+      const tmpReadyPath = join(readyDir, `.cms-pg-ready-${process.pid}-${Date.now()}.tmp`);
+      writeFileSync(tmpReadyPath, `${JSON.stringify(startReceipt, null, 2)}\n`, 'utf8');
+      renameSync(tmpReadyPath, readyFilePath);
+      process.once('exit', cleanupReadyFile);
+    }
+
     if (options.json) {
-      emitJson({
-        url: instance.url,
-        adminUrl: instance.adminUrl,
-        ...(instance.loginUrl ? { loginUrl: instance.loginUrl } : {}),
-        ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
-        username: instance.username,
-        password: instance.password,
-        cms: adapter.name,
-        version: instance.version,
-        phpVersion: instance.phpVersion,
-        mounts: instance.mounts,
-        pid: process.pid,
-      });
+      emitJson(startReceipt);
     } else if (!options.quiet) {
       console.log('');
       console.log(ui.renderStartBanner({ adapter, instance, durationMs, siteDir: resolvedSite }));
@@ -1051,6 +1077,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       try {
         await instance.close();
       } finally {
+        cleanupReadyFile();
         process.exit(EXIT_CODES.OK);
       }
     };
