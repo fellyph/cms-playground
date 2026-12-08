@@ -172,6 +172,29 @@ describe('@cms-playground/cli UI banners, list, cache, and error renderers', () 
     });
     assert.notEqual(colored, plain);
     assert.equal(stripAnsi(colored), plain);
+
+    const remoteBanner = renderStartBanner({
+      adapter,
+      instance: {
+        ...instance,
+        remoteMount: { location: { formatted: 'spacefast://acme/demo#main' } },
+        syncUrl: 'http://127.0.0.1:8790/__sync',
+      },
+      durationMs: 1450,
+      color: false,
+    });
+    assert.ok(remoteBanner.includes('  Remote:  spacefast://acme/demo#main'));
+    assert.ok(remoteBanner.includes('  Sync URL: http://127.0.0.1:8790/__sync'));
+
+    const remoteUriBanner = renderStartBanner({
+      adapter,
+      instance,
+      remoteMount: 'spacefast://acme/raw-uri',
+      syncUrl: 'http://127.0.0.1:8790/__sync',
+      color: true,
+    });
+    assert.ok(stripAnsi(remoteUriBanner).includes('  Remote:  spacefast://acme/raw-uri'));
+    assert.ok(stripAnsi(remoteUriBanner).includes('  Sync URL: http://127.0.0.1:8790/__sync'));
   });
 
   it('renders CMS header for headless commands', () => {

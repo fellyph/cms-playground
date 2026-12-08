@@ -155,19 +155,59 @@ describe('@cms-playground/cli map command', () => {
 
     const publishCmd = cliMap.commands.find((c) => c.id === 'publish-static');
     assert.ok(publishCmd, 'Missing publish-static command in buildCliMap()');
-    for (const flag of ['--output', '--base-url', '--target', '--clean', '--fail-on-error', '--max-pages', '--exclude']) {
+    for (const flag of [
+      '--output',
+      '--base-url',
+      '--target',
+      '--space',
+      '--team',
+      '--access',
+      '--message',
+      '--remote-mount',
+      '--remote-branch',
+      '--clean',
+      '--fail-on-error',
+      '--max-pages',
+      '--exclude',
+    ]) {
       assert.ok(
         publishCmd.flags.some((f) => f.name === flag),
         `publish-static command missing ${flag}`
       );
     }
 
+    const syncCmd = cliMap.commands.find((c) => c.id === 'sync');
+    assert.ok(syncCmd, 'Missing sync command in buildCliMap()');
+    for (const flag of ['--remote-mount', '--remote-branch', '--site', '--direction', '--force', '--dry-run', '--message']) {
+      assert.ok(
+        syncCmd.flags.some((f) => f.name === flag),
+        `sync command missing ${flag}`
+      );
+    }
+    const remoteMountFlag = syncCmd.flags.find((f) => f.name === '--remote-mount');
+    assert.deepEqual(remoteMountFlag.aliases, ['--remote']);
+
     const docsCmd = cliMap.commands.find((c) => c.id === 'docs');
     assert.ok(docsCmd, 'Missing docs command in buildCliMap()');
 
     const startCmd = cliMap.commands.find((c) => c.id === 'start');
     assert.ok(startCmd);
-    for (const flag of ['--publish-static', '--base-url', '--target', '--clean', '--fail-on-error', '--max-pages', '--exclude']) {
+    for (const flag of [
+      '--publish-static',
+      '--remote-mount',
+      '--remote-branch',
+      '--sync-on-exit',
+      '--base-url',
+      '--target',
+      '--space',
+      '--team',
+      '--access',
+      '--message',
+      '--clean',
+      '--fail-on-error',
+      '--max-pages',
+      '--exclude',
+    ]) {
       assert.ok(
         startCmd.flags.some((f) => f.name === flag),
         `start command missing ${flag}`
@@ -178,6 +218,10 @@ describe('@cms-playground/cli map command', () => {
       assert.ok(
         paths.includes(`cms-playground publish-static --${adapter.name}`),
         `buildCliPaths() missing publish-static path for ${adapter.name}`
+      );
+      assert.ok(
+        paths.includes(`cms-playground sync --${adapter.name} --remote-mount=<uri>`),
+        `buildCliPaths() missing sync path for ${adapter.name}`
       );
     }
     assert.ok(paths.includes('cms-playground docs'), 'buildCliPaths() missing cms-playground docs');

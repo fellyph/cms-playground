@@ -18,7 +18,7 @@ import { buildCliMap, findCommandHelp, renderCommandHelp, renderGlobalHelp } fro
 import { loadProjectConfig } from './project-config.js';
 import { createUi } from './ui.js';
 
-const CMS_COMMANDS = new Set(['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'cli', 'fetch']);
+const CMS_COMMANDS = new Set(['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'sync', 'cli', 'fetch']);
 
 const BUILTIN_ADAPTER_ALIASES = Object.freeze({
   joomla: 'joomla',
@@ -67,6 +67,8 @@ export async function ensureAllBuiltinAdapters() {
 }
 
 const VERBOSITY_LEVELS = ['quiet', 'normal', 'debug'];
+const SYNC_DIRECTIONS = ['push', 'pull', 'status'];
+const PUBLISH_ACCESS_LEVELS = ['private', 'team', 'public'];
 
 export const HELP_TEXT = renderGlobalHelp(buildCliMap());
 
@@ -168,10 +170,19 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     open: false,
     baseUrl: null,
     target: 'local',
+    targetExplicit: false,
     clean: false,
     failOnError: false,
     maxPages: 500,
     exclude: [],
+    remoteMount: null,
+    remoteBranch: null,
+    syncOnExit: false,
+    direction: 'push',
+    space: null,
+    team: null,
+    access: null,
+    message: null,
     cwd: resolvedCwd,
     json: agentMode,
     paths: false,
@@ -304,6 +315,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
       continue;
     }
 
+    if (arg === '--sync-on-exit') {
+      options.syncOnExit = true;
+      continue;
+    }
+
     if (arg === '--quiet') {
       options.quiet = true;
       options.verbosity = 'quiet';
@@ -425,6 +441,53 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           break;
         case 'target':
           options.target = nextValue();
+          options.targetExplicit = true;
+          break;
+        case 'remote-mount':
+        case 'remote':
+          options.remoteMount = nextValue();
+          break;
+        case 'remote-branch':
+          options.remoteBranch = nextValue();
+          break;
+        case 'direction': {
+          const direction = nextValue().trim().toLowerCase();
+          if (!SYNC_DIRECTIONS.includes(direction)) {
+            throw new PlaygroundError(
+              `Invalid --direction value "${direction}". Expected one of: ${SYNC_DIRECTIONS.join(', ')}`,
+              {
+                code: 'invalid_option',
+                exitCode: EXIT_CODES.VALIDATION,
+                suggestions: [`Use one of: ${SYNC_DIRECTIONS.join(', ')}`],
+              }
+            );
+          }
+          options.direction = direction;
+          break;
+        }
+        case 'space':
+          options.space = nextValue();
+          break;
+        case 'team':
+          options.team = nextValue();
+          break;
+        case 'access': {
+          const access = nextValue().trim().toLowerCase();
+          if (!PUBLISH_ACCESS_LEVELS.includes(access)) {
+            throw new PlaygroundError(
+              `Invalid --access value "${access}". Expected one of: ${PUBLISH_ACCESS_LEVELS.join(', ')}`,
+              {
+                code: 'invalid_option',
+                exitCode: EXIT_CODES.VALIDATION,
+                suggestions: [`Use one of: ${PUBLISH_ACCESS_LEVELS.join(', ')}`],
+              }
+            );
+          }
+          options.access = access;
+          break;
+        }
+        case 'message':
+          options.message = nextValue();
           break;
         case 'max-pages': {
           const parsedMax = Number(nextValue());
@@ -940,6 +1003,12 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     : (cfg.autoMount ? resolveAutoMountPath(cfg.autoMount, cfgDir) : null);
   const effectiveMountsBeforeInstall = [...(cfg.mountsBeforeInstall ?? []), ...options.mountsBeforeInstall];
   const effectiveMounts = [...(cfg.mounts ?? []), ...options.mounts];
+  const effectiveRemoteMount = options.remoteMount ?? cfg.remoteMount ?? null;
+  const effectiveRemoteBranch = options.remoteBranch ?? cfg.remoteBranch ?? null;
+  const effectiveTarget = options.targetExplicit ? options.target : (cfg.publishTarget ?? options.target);
+  const effectiveSpace = options.space ?? cfg.publishSpace ?? null;
+  const effectiveTeam = options.team ?? cfg.publishTeam ?? null;
+  const effectiveAccess = options.access ?? cfg.publishAccess ?? null;
 
   const adapter = await ensureBuiltinAdapter(resolvedCms);
 
@@ -1036,11 +1105,17 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
           outputDir: typeof options.publishStatic === 'string'
             ? resolve(baseDir, options.publishStatic)
             : (resolvedOutput ?? resolve(baseDir, './dist')),
-          target: options.target,
+          target: effectiveTarget,
           baseUrl: options.baseUrl,
           clean: options.clean,
           maxPages: options.maxPages,
           exclude: options.exclude,
+          space: effectiveSpace,
+          team: effectiveTeam,
+          access: effectiveAccess,
+          branch: effectiveRemoteBranch,
+          message: options.message,
+          dryRun: options.dryRun,
         }
       : null;
 
@@ -1060,6 +1135,9 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         mountsBeforeInstall: effectiveMountsBeforeInstall,
         mounts: effectiveMounts,
         autoMount: resolvedAutoMount,
+        remoteMount: effectiveRemoteMount,
+        remoteBranch: effectiveRemoteBranch,
+        syncOnExit: options.syncOnExit,
         blueprintSource: resolvedBlueprint,
         publishStatic: publishStaticConfig,
         autoLogin: options.login,
@@ -1082,6 +1160,8 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       host: effectiveHostOption,
       ...(instance.loginUrl ? { loginUrl: instance.loginUrl } : {}),
       ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
+      ...(instance.syncUrl ? { syncUrl: instance.syncUrl } : {}),
+      ...(instance.remoteMount ? { remoteMount: instance.remoteMount } : {}),
       username: instance.username,
       password: instance.password,
       cms: adapter.name,
@@ -1113,7 +1193,16 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       emitJson(startReceipt);
     } else if (!options.quiet) {
       console.log('');
-      console.log(ui.renderStartBanner({ adapter, instance, durationMs, siteDir: resolvedSite }));
+      console.log(
+        ui.renderStartBanner({
+          adapter,
+          instance,
+          durationMs,
+          siteDir: resolvedSite,
+          remoteMount: instance.remoteMount,
+          syncUrl: instance.syncUrl,
+        })
+      );
       reporter.startRequestLogging();
     }
 
@@ -1337,11 +1426,19 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       result = await publishStatic({
         adapter,
         outputDir,
-        target: options.target,
+        target: effectiveTarget,
         baseUrl: options.baseUrl,
         clean: options.clean,
         maxPages: options.maxPages,
         exclude: options.exclude,
+        remoteMount: effectiveRemoteMount,
+        remoteBranch: effectiveRemoteBranch,
+        space: effectiveSpace,
+        team: effectiveTeam,
+        access: effectiveAccess,
+        branch: effectiveRemoteBranch,
+        message: options.message,
+        dryRun: options.dryRun,
         blueprintSource: resolvedBlueprint,
         version: resolvedCmsVersion,
         phpVersion: effectivePhpOption,
@@ -1368,6 +1465,10 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         target: result.target,
         outputDir: result.outputDir,
         url: result.url,
+        ...(result.versionUrl ? { versionUrl: result.versionUrl } : {}),
+        ...(result.versionId ? { versionId: result.versionId } : {}),
+        ...(result.spaceId ? { spaceId: result.spaceId } : {}),
+        ...(result.dryRun !== undefined ? { dryRun: result.dryRun } : {}),
         pages: result.pages,
         assets: result.assets,
         filesWritten: result.filesWritten,
@@ -1384,6 +1485,12 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         `Published ${adapter.label} ${result.version} static site to ${dest} ` +
         `(${result.pages} page(s), ${result.assets} asset(s), ${result.bytes} bytes, ${result.durationMs} ms).`;
       console.log(ui.palette.green(summary));
+      if (result.url) {
+        console.log(`  ${ui.palette.dim('URL:')}         ${ui.palette.underline(ui.palette.cyan(result.url))}`);
+      }
+      if (result.versionUrl && result.versionUrl !== result.url) {
+        console.log(`  ${ui.palette.dim('Version URL:')} ${ui.palette.underline(ui.palette.cyan(result.versionUrl))}`);
+      }
       if (result.warnings?.length > 0) {
         const warnLine = `Warnings: ${result.warnings.length} (see .cms-playground-manifest.json for details).`;
         console.log(ui.palette.yellow(warnLine));
@@ -1400,6 +1507,71 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
     if (options.failOnError && result.errors?.length > 0) {
       return EXIT_CODES.UNKNOWN;
+    }
+
+    return EXIT_CODES.OK;
+  }
+
+  if (command === 'sync') {
+    if (!effectiveRemoteMount) {
+      const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+      throw new PlaygroundError('A --remote-mount=<uri> (or remoteMount in .cms-playground.json) is required for sync', {
+        code: 'missing_option',
+        exitCode: EXIT_CODES.VALIDATION,
+        recovery: `cms-playground sync ${cmsFlag} --remote-mount=<uri>`,
+        suggestions: ['Pass --remote-mount=<uri> (or --remote=<uri>) or set "remoteMount" in .cms-playground.json.'],
+      });
+    }
+
+    const { syncRemoteSite } = await import('@cms-playground/core/server');
+    const started = performance.now();
+    if (!effectiveQuiet) {
+      console.log(
+        ui.renderCmsHeader({
+          adapter,
+          action: `Syncing (${options.direction})`,
+          version: resolvedCmsVersion ?? adapter.defaultVersion,
+          phpVersion: effectivePhpOption ?? adapter.defaultPhp,
+        })
+      );
+    }
+    const reporter = ui.createProgressReporter();
+    let result;
+    try {
+      result = await syncRemoteSite({
+        adapter,
+        remoteMount: effectiveRemoteMount,
+        remoteBranch: effectiveRemoteBranch,
+        site: resolvedSite,
+        direction: options.direction,
+        force: options.force,
+        dryRun: options.dryRun,
+        message: options.message,
+        verbosity: options.verbosity,
+        quiet: effectiveQuiet,
+        log: effectiveQuiet ? () => {} : reporter.log,
+      });
+    } catch (error) {
+      reporter.fail();
+      throw error;
+    }
+    reporter.stop();
+    const durationMs = performance.now() - started;
+
+    if (options.json) {
+      emitJson(result);
+    } else if (!options.quiet) {
+      const dirLabel = result?.direction ?? options.direction;
+      const remoteLabel = result?.location?.formatted ?? result?.remote ?? effectiveRemoteMount;
+      const drySuffix = result?.dryRun ?? options.dryRun ? ' (dry run)' : '';
+      const summary = `Sync ${dirLabel} completed for ${remoteLabel}${drySuffix}.`;
+      console.log(`${ui.palette.green(summary)} ${ui.palette.dim(`(${ui.formatDuration(durationMs)})`)}`);
+      if (result?.status) {
+        console.log(`  ${ui.palette.dim('Status:')} ${result.status}`);
+      }
+      if (result?.commitId) {
+        console.log(`  ${ui.palette.dim('Commit:')} ${result.commitId}`);
+      }
     }
 
     return EXIT_CODES.OK;

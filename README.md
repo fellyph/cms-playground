@@ -48,6 +48,12 @@ npx @cms-playground/cli publish-static --wp --output=./dist
 npx @cms-playground/cli publish-static --kirby --output=./dist --base-url=https://example.com --clean --fail-on-error
 npx @cms-playground/cli start --joomla --publish-static=./dist
 
+# Mount remote CMS state (Spacefast prototype or file://), sync DB changes, and publish remotely
+npx @cms-playground/cli start --wp --remote-mount=spacefast://my-cms-state#main --sync-on-exit
+npx @cms-playground/cli start --wp --remote-mount=spacefast://my-cms-state --publish-static --target=spacefast --space=my-public-site
+npx @cms-playground/cli sync --wp --remote-mount=spacefast://my-cms-state#main --site=./my-site --direction=push
+npx @cms-playground/cli publish-static --wp --remote-mount=spacefast://my-cms-state --target=spacefast --space=my-public-site
+
 # Persist a local site directory, reset it cleanly, bind a custom host, or control verbosity
 npx @cms-playground/cli start --joomla --site=./my-site --host=127.0.0.1 --verbosity=debug
 npx @cms-playground/cli start --joomla --site=./my-site --reset
