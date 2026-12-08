@@ -47,6 +47,7 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS,
         { name: '--port', value: '<number>', description: 'Local HTTP port (default: 8790, 0 for ephemeral)' },
         { name: '--host', value: '<address>', description: 'Bind address (default: 127.0.0.1)' },
+        { name: '--dry-run', value: null, description: 'Validate --auto-mount and --blueprint without booting PHP-WASM' },
         ...GLOBAL_FLAGS,
       ],
     },
@@ -59,6 +60,7 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS.map((flag) =>
           flag.name === '--blueprint' ? { ...flag, required: true } : flag
         ),
+        { name: '--dry-run', value: null, description: 'Validate Blueprint JSON and steps without booting PHP-WASM' },
         ...GLOBAL_FLAGS,
       ],
     },
@@ -134,6 +136,17 @@ export function buildCliMap() {
       flags: [
         { name: '--cwd', value: '<path>', description: 'Resolve relative paths from <path>' },
         { name: '--help', aliases: ['-h'], value: null, description: 'Show help message' },
+      ],
+    },
+    {
+      id: 'doctor',
+      usage: 'cms-playground doctor [--<cms>] [--port=<number>] [--cwd=<path>] [--json]',
+      description: 'Run preflight checks for Node.js, PHP-WASM, cache, port availability, and auto-mount',
+      flags: [
+        ...cmsFlags,
+        { name: '--port', value: '<number>', description: 'Port to probe for availability (default: 8790, 0 to skip)' },
+        { name: '--host', value: '<address>', description: 'Bind address to probe (default: 127.0.0.1)' },
+        ...GLOBAL_FLAGS,
       ],
     },
     {
@@ -238,6 +251,8 @@ export function buildCliPaths(map = buildCliMap()) {
   paths.push('cms-playground cache ls');
   paths.push('cms-playground cache clear');
   paths.push('cms-playground mcp');
+  paths.push('cms-playground doctor');
+  paths.push('cms-playground doctor --json');
   paths.push('cms-playground list');
   paths.push('cms-playground map');
   paths.push('cms-playground map --json');

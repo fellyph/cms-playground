@@ -163,6 +163,7 @@ npx @cms-playground/cli cli --joomla --site=./my-joomla-site -- cache:clean
 | `agents init` | Scaffold or idempotently update the `@cms-playground` guidance block in `AGENTS.md` |
 | `cache` | Inspect or clear the local CMS bundle cache (`path`, `ls`, `clear`) |
 | `mcp` | Start a local stdio MCP server for coding agents |
+| `doctor` | Run preflight checks for Node.js, PHP-WASM, cache, port, and `--auto-mount` |
 | `list` | Show registered CMS adapters and supported PHP versions |
 | `map` | Output a machine-readable catalog of commands, adapters, and Blueprint steps |
 
@@ -244,6 +245,14 @@ npx @cms-playground/cli mcp
 # Scaffold or update the @cms-playground block in AGENTS.md
 npx @cms-playground/cli agents init
 npx @cms-playground/cli agents init --dry-run --json
+
+# Run environment, port, and auto-mount preflight checks
+npx @cms-playground/cli doctor
+npx @cms-playground/cli doctor --json
+
+# Dry-run auto-mount or Blueprint validation without booting PHP-WASM
+npx @cms-playground/cli start --joomla --auto-mount --dry-run
+npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --dry-run
 ```
 
 ---

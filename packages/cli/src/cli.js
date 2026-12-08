@@ -12,6 +12,7 @@ export {
   wantsJsonOutput,
 } from './runner.js';
 export { initAgentsFile } from './agents-init.js';
+export { formatDoctorText, probeTcpPort, runDoctorChecks } from './doctor.js';
 export { formatDocsText, loadDocsCatalog, queryDocs } from './docs.js';
 export { extractPhpErrors, fetchPlaygroundPage } from './fetch.js';
 export { buildCliMap, buildCliPaths } from './map.js';

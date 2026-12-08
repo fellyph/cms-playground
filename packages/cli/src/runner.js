@@ -11,8 +11,9 @@
 
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { CORE_STEPS, CORE_STEP_SCHEMAS } from '@cms-playground/core';
 import { getAdapter, listAdapters, registerAdapter } from '@cms-playground/core/adapter';
-import { EXIT_CODES, PlaygroundError } from '@cms-playground/core/errors';
+import { EXIT_CODES, PlaygroundError, formatJsonPointer } from '@cms-playground/core/errors';
 import { parseMountSpec } from '@cms-playground/core/runtime';
 import { createUi } from './ui.js';
 
@@ -82,6 +83,7 @@ Usage:
   cms-playground agents init    [--cwd=<path>] [--dry-run] [--json]
   cms-playground cache          <path|ls|clear> [--joomla|--wp|...] [--json]
   cms-playground mcp            [--cwd=<path>]
+  cms-playground doctor         [--<cms>] [--port=<number>] [--cwd=<path>] [--json]
   cms-playground docs           [query...] [--all] [--json]
   cms-playground list
   cms-playground map            [--json | --paths]
@@ -97,6 +99,7 @@ Commands:
   agents init     Scaffold or update the @cms-playground block in AGENTS.md
   cache           Inspect or clear the local CMS bundle cache (path, ls, clear)
   mcp             Start a local stdio MCP server for coding agents
+  doctor          Run preflight environment, cache, port, and auto-mount checks
   docs            Search bundled documentation offline (list, query, or print full topic)
   list            Show registered CMS adapters and supported PHP versions
   map             Output a machine-readable catalog of commands, adapters, and Blueprint steps
@@ -561,6 +564,59 @@ function resolveAutoMountPath(autoMount, baseDir) {
   return resolve(baseDir, autoMount);
 }
 
+function validateBlueprintOffline(blueprint, adapter) {
+  const steps = blueprint?.steps ?? [];
+  const knownSteps = new Set([
+    ...Object.keys(CORE_STEPS),
+    ...Object.keys(adapter.blueprintSteps ?? {}),
+    ...Object.keys(adapter.blueprintStepSchemas ?? {}),
+  ]);
+  const knownList = Array.from(knownSteps).join(', ');
+
+  for (const [index, step] of steps.entries()) {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) {
+      throw new PlaygroundError(`Invalid blueprint step ${index + 1}: expected an object`, {
+        code: 'invalid_blueprint_step',
+        exitCode: EXIT_CODES.VALIDATION,
+        pointer: formatJsonPointer('steps', index),
+      });
+    }
+    if (typeof step.step !== 'string' || !step.step.trim()) {
+      throw new PlaygroundError(`Blueprint step ${index + 1}: missing "step" property`, {
+        code: 'invalid_blueprint_step',
+        exitCode: EXIT_CODES.VALIDATION,
+        pointer: formatJsonPointer('steps', index, 'step'),
+      });
+    }
+    if (!knownSteps.has(step.step)) {
+      throw new PlaygroundError(
+        `Blueprint step ${index + 1}: unknown step "${step.step}". Known steps: ${knownList}`,
+        {
+          code: 'invalid_blueprint_step',
+          exitCode: EXIT_CODES.VALIDATION,
+          pointer: formatJsonPointer('steps', index, 'step'),
+          suggestions: [`Known steps: ${knownList}`],
+        }
+      );
+    }
+    const schema = adapter.blueprintStepSchemas?.[step.step] ?? CORE_STEP_SCHEMAS[step.step];
+    for (const field of schema?.requiredFields ?? []) {
+      if (step[field] === undefined || step[field] === null) {
+        throw new PlaygroundError(
+          `Blueprint step ${index + 1} (${step.step}): requires "${field}" property`,
+          {
+            code: 'invalid_blueprint_step',
+            exitCode: EXIT_CODES.VALIDATION,
+            pointer: formatJsonPointer('steps', index, field),
+          }
+        );
+      }
+    }
+  }
+
+  return steps;
+}
+
 function emitJson(data) {
   console.log(JSON.stringify({ data }));
 }
@@ -612,7 +668,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     if (options.json) {
       emitJson({
         help: HELP_TEXT,
-        commands: ['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'cli', 'fetch', 'setup agent', 'agents init', 'cache', 'mcp', 'docs', 'list', 'map'],
+        commands: ['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'cli', 'fetch', 'setup agent', 'agents init', 'cache', 'mcp', 'doctor', 'docs', 'list', 'map'],
       });
     } else {
       console.log(HELP_TEXT);
@@ -804,6 +860,25 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     return await runMcpServer({ cwd: baseDir });
   }
 
+  if (command === 'doctor') {
+    await ensureAllBuiltinAdapters();
+    const { formatDoctorText, runDoctorChecks } = await import('./doctor.js');
+    const report = await runDoctorChecks({
+      cwd: baseDir,
+      port: options.port,
+      host: options.host,
+      cms,
+    });
+
+    if (options.json) {
+      emitJson(report);
+    } else if (!options.quiet) {
+      console.log(formatDoctorText(report));
+    }
+
+    return report.ok ? EXIT_CODES.OK : EXIT_CODES.UNKNOWN;
+  }
+
   if (!cms) {
     await ensureAllBuiltinAdapters();
     const flags = listAdapters().map((a) => `--${a.name}`).join(' or ');
@@ -825,6 +900,88 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   const resolvedAutoMount = resolveAutoMountPath(options.autoMount, baseDir);
 
   if (command === 'start') {
+    if (options.dryRun) {
+      const effectivePhp = String(options.php ?? adapter.defaultPhp ?? '8.4');
+      if (adapter.supportedPhp && !adapter.supportedPhp.includes(effectivePhp)) {
+        throw new PlaygroundError(
+          `${adapter.label} does not support PHP ${effectivePhp}. Supported: ${adapter.supportedPhp.join(', ')}`,
+          {
+            code: 'invalid_php_version',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: [`Supported PHP versions for ${adapter.label}: ${adapter.supportedPhp.join(', ')}`],
+          }
+        );
+      }
+
+      let detectedAutoMount = null;
+      if (resolvedAutoMount) {
+        if (typeof adapter.detectAutoMount !== 'function') {
+          throw new PlaygroundError(`${adapter.label} adapter does not support --auto-mount`, {
+            code: 'unsupported_operation',
+            exitCode: EXIT_CODES.VALIDATION,
+          });
+        }
+        detectedAutoMount = await adapter.detectAutoMount(resolvedAutoMount);
+        if (!detectedAutoMount) {
+          throw new PlaygroundError(
+            `Could not detect a ${adapter.label} extension/plugin/theme in ${resolvedAutoMount}`,
+            {
+              code: 'auto_mount_not_found',
+              exitCode: EXIT_CODES.NOT_FOUND,
+              suggestions: ['Pass --cwd=<project-dir> or --auto-mount=<dir> pointing to a valid extension/plugin/theme directory.'],
+            }
+          );
+        }
+      }
+
+      let blueprintSummary = null;
+      if (resolvedBlueprint) {
+        const { loadBlueprint } = await import('@cms-playground/core');
+        const { blueprint } = await loadBlueprint(resolvedBlueprint);
+        const steps = validateBlueprintOffline(blueprint, adapter);
+        blueprintSummary = {
+          source: resolvedBlueprint,
+          valid: true,
+          stepsCount: steps.length,
+        };
+      }
+
+      const dryRunReceipt = {
+        dryRun: true,
+        cms: adapter.name,
+        version: cmsVersion ?? adapter.defaultVersion ?? null,
+        phpVersion: effectivePhp,
+        port: options.port,
+        host: options.host,
+        autoMount: detectedAutoMount
+          ? {
+              kind: detectedAutoMount.kind,
+              mounts: detectedAutoMount.mounts ?? [],
+            }
+          : null,
+        mountsBeforeInstall: options.mountsBeforeInstall,
+        mounts: options.mounts,
+        blueprint: blueprintSummary,
+      };
+
+      if (options.json) {
+        emitJson(dryRunReceipt);
+      } else if (!options.quiet) {
+        console.log(`Dry run: ${adapter.label} ${dryRunReceipt.version ?? 'latest'} (PHP ${effectivePhp})`);
+        if (dryRunReceipt.autoMount) {
+          console.log(`  Auto-mount: ${dryRunReceipt.autoMount.kind}`);
+          for (const m of dryRunReceipt.autoMount.mounts) {
+            console.log(`  Mount:      ${m.hostPath} -> ${m.vfsPath}`);
+          }
+        }
+        if (blueprintSummary) {
+          console.log(`  Blueprint:  ${blueprintSummary.stepsCount} valid step(s)`);
+        }
+      }
+
+      return EXIT_CODES.OK;
+    }
+
     const { startPlayground } = await import('@cms-playground/core/server');
     const publishStaticConfig = options.publishStatic
       ? {
@@ -904,6 +1061,42 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   }
 
   if (command === 'run-blueprint') {
+    if (options.dryRun) {
+      if (!resolvedBlueprint) {
+        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+        throw new PlaygroundError('A --blueprint file or URL is required for run-blueprint', {
+          code: 'missing_option',
+          exitCode: EXIT_CODES.VALIDATION,
+          recovery: `cms-playground run-blueprint ${cmsFlag} --blueprint=./blueprint.json`,
+          suggestions: ['Pass --blueprint=<file-or-url> to specify the Blueprint to run.'],
+        });
+      }
+
+      const { loadBlueprint } = await import('@cms-playground/core');
+      const { blueprint } = await loadBlueprint(resolvedBlueprint);
+      const effectivePhp = String(options.php ?? blueprint?.preferredVersions?.php ?? adapter.defaultPhp ?? '8.4');
+      const steps = validateBlueprintOffline(blueprint, adapter);
+
+      const receipt = {
+        dryRun: true,
+        valid: true,
+        cms: adapter.name,
+        version: cmsVersion ?? blueprint?.preferredVersions?.[adapter.name] ?? adapter.defaultVersion ?? null,
+        phpVersion: effectivePhp,
+        blueprint: resolvedBlueprint,
+        stepsCount: steps.length,
+        steps: steps.map((s, index) => ({ index, step: s.step })),
+      };
+
+      if (options.json) {
+        emitJson(receipt);
+      } else if (!options.quiet) {
+        console.log(`Blueprint valid: ${steps.length} step(s) for ${adapter.label} (dry run).`);
+      }
+
+      return EXIT_CODES.OK;
+    }
+
     const { runBlueprintHeadless } = await import('@cms-playground/core/server');
     const started = performance.now();
     if (!effectiveQuiet && resolvedBlueprint) {
