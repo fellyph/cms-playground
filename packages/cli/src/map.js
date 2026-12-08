@@ -71,6 +71,7 @@ export function buildCliMap() {
         { name: '--ready-file', value: '<path>', description: 'Atomically write JSON ready receipt to <path> when listening' },
         { name: '--login', value: null, description: 'Enable local /__login auto-login endpoint on start' },
         { name: '--open', value: null, description: 'Open the site or auto-login URL in your default browser' },
+        { name: '--dry-run', value: null, description: 'Validate --auto-mount and --blueprint without booting PHP-WASM' },
         { name: '--publish-static', value: '[dir]', description: 'Enable static publishing on start via /__publish (default dir: ./dist)' },
         ...STATIC_PUBLISH_FLAGS,
         ...GLOBAL_FLAGS,
@@ -181,6 +182,17 @@ export function buildCliMap() {
       ],
     },
     {
+      id: 'doctor',
+      usage: 'cms-playground doctor [--<cms>] [--port=<number>] [--cwd=<path>] [--json]',
+      description: 'Run preflight checks for Node.js, PHP-WASM, cache, port availability, and auto-mount',
+      flags: [
+        ...cmsFlags,
+        { name: '--port', value: '<number>', description: 'Port to probe for availability (default: 8790, 0 to skip)' },
+        { name: '--host', value: '<address>', description: 'Bind address to probe (default: 127.0.0.1)' },
+        ...GLOBAL_FLAGS,
+      ],
+    },
+    {
       id: 'docs',
       usage: 'cms-playground docs [query...] [--all] [--json]',
       description: 'Search bundled documentation offline (list topics, search query, or print full page)',
@@ -286,6 +298,8 @@ export function buildCliPaths(map = buildCliMap()) {
   paths.push('cms-playground cache ls');
   paths.push('cms-playground cache clear');
   paths.push('cms-playground mcp');
+  paths.push('cms-playground doctor');
+  paths.push('cms-playground doctor --json');
   paths.push('cms-playground docs');
   paths.push('cms-playground docs --all --json');
   paths.push('cms-playground list');

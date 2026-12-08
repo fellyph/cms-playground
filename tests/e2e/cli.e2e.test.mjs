@@ -1269,3 +1269,30 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
     }
   });
 });
+
+describe('CLI E2E: doctor and --dry-run', () => {
+  it('runs doctor preflight checks and supports start --auto-mount --dry-run offline', async () => {
+    const tmp = createTempDir('e2e-doctor-');
+    try {
+      writeFileSync(
+        join(tmp.dir, 'plugin.php'),
+        '<?php\n/**\n * Plugin Name: Doctor E2E Plugin\n */\n'
+      );
+
+      const doctorRes = await runCliProcess(['doctor', `--cwd=${tmp.dir}`, '--port=0', '--json']);
+      assert.equal(doctorRes.exitCode, 0, doctorRes.stderr);
+      const report = JSON.parse(doctorRes.stdout.trim()).data;
+      assert.equal(report.ok, true);
+      assert.equal(report.checks.length, 5);
+      assert.equal(report.checks.find((c) => c.name === 'auto-mount').details.cms, 'wp');
+
+      const dryStart = await runCliProcess(['start', '--wp', '--auto-mount', `--cwd=${tmp.dir}`, '--dry-run', '--json']);
+      assert.equal(dryStart.exitCode, 0, dryStart.stderr);
+      const dryPayload = JSON.parse(dryStart.stdout.trim()).data;
+      assert.equal(dryPayload.dryRun, true);
+      assert.equal(dryPayload.autoMount.kind, 'wp-plugin');
+    } finally {
+      tmp.cleanup();
+    }
+  });
+});

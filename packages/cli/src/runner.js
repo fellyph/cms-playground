@@ -827,6 +827,25 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     return await runMcpServer({ cwd: baseDir });
   }
 
+  if (command === 'doctor') {
+    await ensureAllBuiltinAdapters();
+    const { formatDoctorText, runDoctorChecks } = await import('./doctor.js');
+    const report = await runDoctorChecks({
+      cwd: baseDir,
+      port: options.port,
+      host: options.host,
+      cms,
+    });
+
+    if (options.json) {
+      emitJson(report);
+    } else if (!options.quiet) {
+      console.log(formatDoctorText(report));
+    }
+
+    return report.ok ? EXIT_CODES.OK : EXIT_CODES.UNKNOWN;
+  }
+
   if (!CMS_COMMANDS.has(command)) {
     throw new PlaygroundError(
       `Unknown command "${command}". Run "cms-playground --help" for usage.`,
@@ -924,6 +943,92 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   const adapter = await ensureBuiltinAdapter(resolvedCms);
 
   if (command === 'start') {
+    if (options.dryRun) {
+      const effectivePhp = String(effectivePhpOption ?? adapter.defaultPhp ?? '8.4');
+      if (adapter.supportedPhp && !adapter.supportedPhp.includes(effectivePhp)) {
+        throw new PlaygroundError(
+          `${adapter.label} does not support PHP ${effectivePhp}. Supported: ${adapter.supportedPhp.join(', ')}`,
+          {
+            code: 'invalid_php_version',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: [`Supported PHP versions for ${adapter.label}: ${adapter.supportedPhp.join(', ')}`],
+          }
+        );
+      }
+
+      let detectedAutoMount = null;
+      if (resolvedAutoMount) {
+        if (typeof adapter.detectAutoMount !== 'function') {
+          throw new PlaygroundError(`${adapter.label} adapter does not support --auto-mount`, {
+            code: 'unsupported_operation',
+            exitCode: EXIT_CODES.VALIDATION,
+          });
+        }
+        detectedAutoMount = await adapter.detectAutoMount(resolvedAutoMount);
+        if (!detectedAutoMount) {
+          throw new PlaygroundError(
+            `Could not detect a ${adapter.label} extension/plugin/theme in ${resolvedAutoMount}`,
+            {
+              code: 'auto_mount_not_found',
+              exitCode: EXIT_CODES.NOT_FOUND,
+              suggestions: ['Pass --cwd=<project-dir> or --auto-mount=<dir> pointing to a valid extension/plugin/theme directory.'],
+            }
+          );
+        }
+      }
+
+      let blueprintSummary = null;
+      if (resolvedBlueprint) {
+        const { loadBlueprint, validateBlueprintSteps } = await import('@cms-playground/core');
+        const { blueprint } = await loadBlueprint(resolvedBlueprint);
+        validateBlueprintSteps(blueprint, {
+          adapterSteps: adapter.blueprintSteps ?? {},
+          adapterStepSchemas: adapter.blueprintStepSchemas ?? {},
+          source: resolvedBlueprint,
+        });
+        blueprintSummary = {
+          source: resolvedBlueprint,
+          valid: true,
+          stepsCount: (blueprint.steps ?? []).length,
+        };
+      }
+
+      const dryRunReceipt = {
+        dryRun: true,
+        cms: adapter.name,
+        version: resolvedCmsVersion ?? adapter.defaultVersion ?? null,
+        phpVersion: effectivePhp,
+        port: effectivePortOption,
+        host: effectiveHostOption,
+        autoMount: detectedAutoMount
+          ? {
+              kind: detectedAutoMount.kind,
+              mounts: detectedAutoMount.mounts ?? [],
+            }
+          : null,
+        mountsBeforeInstall: effectiveMountsBeforeInstall,
+        mounts: effectiveMounts,
+        blueprint: blueprintSummary,
+      };
+
+      if (options.json) {
+        emitJson(dryRunReceipt);
+      } else if (!options.quiet) {
+        console.log(`Dry run: ${adapter.label} ${dryRunReceipt.version ?? 'latest'} (PHP ${effectivePhp})`);
+        if (dryRunReceipt.autoMount) {
+          console.log(`  Auto-mount: ${dryRunReceipt.autoMount.kind}`);
+          for (const m of dryRunReceipt.autoMount.mounts) {
+            console.log(`  Mount:      ${m.hostPath} -> ${m.vfsPath}`);
+          }
+        }
+        if (blueprintSummary) {
+          console.log(`  Blueprint:  ${blueprintSummary.stepsCount} valid step(s)`);
+        }
+      }
+
+      return EXIT_CODES.OK;
+    }
+
     const { startPlayground } = await import('@cms-playground/core/server');
     const publishStaticConfig = options.publishStatic
       ? {
@@ -1053,10 +1158,10 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       const { loadBlueprint, validateBlueprintSteps } = await import('@cms-playground/core');
       const { blueprint } = await loadBlueprint(resolvedBlueprint);
       const effectivePhp = String(
-        options.php ?? blueprint?.preferredVersions?.php ?? adapter.defaultPhp ?? '8.4'
+        effectivePhpOption ?? blueprint?.preferredVersions?.php ?? adapter.defaultPhp ?? '8.4'
       );
       const effectiveVersion =
-        cmsVersion ?? blueprint?.preferredVersions?.[adapter.name] ?? adapter.defaultVersion ?? null;
+        resolvedCmsVersion ?? blueprint?.preferredVersions?.[adapter.name] ?? adapter.defaultVersion ?? null;
 
       if (adapter.supportedPhp && !adapter.supportedPhp.includes(effectivePhp)) {
         throw new PlaygroundError(
