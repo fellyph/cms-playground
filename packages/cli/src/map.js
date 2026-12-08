@@ -10,14 +10,14 @@ const GLOBAL_FLAGS = Object.freeze([
   { name: '--help', aliases: ['-h'], value: null, description: 'Show help message' },
 ]);
 
-const SHARED_CMS_RUNTIME_FLAGS = Object.freeze([
-  { name: '--php', value: '<version>', description: 'PHP version (e.g. 8.3, 8.4, 8.5)' },
-  { name: '--site', value: '<dir>', description: 'Mount an existing local site directory instead of a fresh bundle' },
-  { name: '--reset', value: null, description: 'Re-initialize a persistent --site directory from a fresh bundle' },
-  { name: '--blueprint', value: '<file|url>', description: 'Blueprint JSON file path or URL to execute after boot' },
-  { name: '--mount', value: '<src:vfs>', repeatable: true, description: 'Mount a host folder into VFS after configure' },
-  { name: '--mount-before-install', value: '<src:vfs>', repeatable: true, description: 'Mount a host folder into VFS before configure' },
-  { name: '--auto-mount', value: '[dir]', description: 'Auto-detect and mount a CMS extension/plugin/theme (default: CWD)' },
+const GLOBAL_FLAG_NAMES = new Set(GLOBAL_FLAGS.map((flag) => flag.name));
+
+const BUILTIN_ADAPTER_FALLBACKS = Object.freeze([
+  { name: 'joomla', aliases: ['joomla'], label: 'Joomla', defaultVersion: 'latest', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/administrator/', cliEntrypoint: 'cli/joomla.php' },
+  { name: 'wp', aliases: ['wp', 'wordpress'], label: 'WordPress', defaultVersion: 'latest', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/wp-admin/', cliEntrypoint: null },
+  { name: 'drupal', aliases: ['drupal'], label: 'Drupal', defaultVersion: '11.4.13', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/user/login', cliEntrypoint: null },
+  { name: 'typo3', aliases: ['typo3'], label: 'TYPO3', defaultVersion: '13', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/typo3', cliEntrypoint: 'vendor/bin/typo3' },
+  { name: 'kirby', aliases: ['kirby'], label: 'Kirby', defaultVersion: '5.6.4', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/panel', cliEntrypoint: null },
 ]);
 
 const STATIC_PUBLISH_FLAGS = Object.freeze([
@@ -27,6 +27,16 @@ const STATIC_PUBLISH_FLAGS = Object.freeze([
   { name: '--fail-on-error', value: null, description: 'Exit non-zero if static crawl encounters broken internal links' },
   { name: '--max-pages', value: '<number>', description: 'Maximum HTML pages to crawl during static export (default: 500)' },
   { name: '--exclude', value: '<prefix>', repeatable: true, description: 'Additional URL prefix to skip during static export' },
+]);
+
+const SHARED_CMS_RUNTIME_FLAGS = Object.freeze([
+  { name: '--php', value: '<version>', description: 'PHP version (e.g. 8.3, 8.4, 8.5)' },
+  { name: '--site', value: '<dir>', description: 'Mount an existing local site directory instead of a fresh bundle' },
+  { name: '--reset', value: null, description: 'Re-initialize a persistent --site directory from a fresh bundle' },
+  { name: '--blueprint', value: '<file|url>', description: 'Blueprint JSON file path or URL to execute after boot' },
+  { name: '--mount', value: '<src:vfs>', repeatable: true, description: 'Mount a host folder into VFS after configure' },
+  { name: '--mount-before-install', value: '<src:vfs>', repeatable: true, description: 'Mount a host folder into VFS before configure' },
+  { name: '--auto-mount', value: '[dir]', description: 'Auto-detect and mount a CMS extension/plugin/theme (default: CWD)' },
 ]);
 
 function buildCmsSelectionFlags(adapters) {
@@ -42,7 +52,8 @@ function buildCmsSelectionFlags(adapters) {
  * Dynamically builds the machine-readable CLI & Blueprint catalog from registered adapters and core definitions.
  */
 export function buildCliMap() {
-  const registeredAdapters = listAdapters();
+  const loadedAdapters = listAdapters();
+  const registeredAdapters = loadedAdapters.length > 0 ? loadedAdapters : BUILTIN_ADAPTER_FALLBACKS;
   const cmsFlags = buildCmsSelectionFlags(registeredAdapters);
   const cliAdapters = registeredAdapters.filter((a) => Boolean(a.cliEntrypoint));
 
@@ -283,4 +294,122 @@ export function buildCliPaths(map = buildCliMap()) {
   paths.push('cms-playground map --paths');
 
   return paths;
+}
+
+function formatFlagSignature(flag) {
+  const shortAlias = (flag.aliases ?? []).find((alias) => alias.startsWith('-') && !alias.startsWith('--'));
+  const base = shortAlias ? `${shortAlias}, ${flag.name}` : flag.name;
+  if (!flag.value) {
+    return base;
+  }
+  if (flag.value.startsWith('[') && flag.value.endsWith(']')) {
+    return `${base}[=${flag.value.slice(1, -1)}]`;
+  }
+  return `${base}=${flag.value}`;
+}
+
+function formatFlagRows(flags) {
+  if (!flags || flags.length === 0) {
+    return [];
+  }
+  const rows = flags.map((flag) => [formatFlagSignature(flag), flag.description ?? '']);
+  const width = Math.max(26, ...rows.map(([sig]) => sig.length + 2));
+  return rows.map(([sig, desc]) => `  ${sig.padEnd(width)}${desc}`);
+}
+
+/**
+ * Looks up a command entry in the map by command (and optional subcommand).
+ */
+export function findCommandHelp(cliMap, command, subcommand = null) {
+  if (!command) {
+    return null;
+  }
+  const commands = cliMap?.commands ?? [];
+  if (subcommand) {
+    const compound = commands.find((c) => c.id === `${command} ${subcommand}`);
+    if (compound) {
+      return compound;
+    }
+  }
+  const exact = commands.find((c) => c.id === command);
+  if (exact) {
+    return exact;
+  }
+  return commands.find((c) => c.id.startsWith(`${command} `)) ?? null;
+}
+
+/**
+ * Renders focused help text for a single command definition from buildCliMap().
+ */
+export function renderCommandHelp(cmdDef) {
+  const commandFlags = (cmdDef.flags ?? []).filter((f) => !GLOBAL_FLAG_NAMES.has(f.name));
+  const globalFlags = (cmdDef.flags ?? []).filter((f) => GLOBAL_FLAG_NAMES.has(f.name));
+
+  const lines = [
+    `@cms-playground/cli — ${cmdDef.id}`,
+    '',
+    cmdDef.description,
+    '',
+    'Usage:',
+    `  ${cmdDef.usage}`,
+  ];
+
+  if (commandFlags.length > 0) {
+    lines.push('', 'Options:', ...formatFlagRows(commandFlags));
+  }
+
+  if (globalFlags.length > 0) {
+    lines.push('', 'Global Options:', ...formatFlagRows(globalFlags));
+  }
+
+  lines.push('', 'Run "cms-playground --help" to view all commands.');
+  return lines.join('\n');
+}
+
+/**
+ * Renders global CLI help derived directly from the shared map catalog.
+ */
+export function renderGlobalHelp(cliMap = buildCliMap()) {
+  const commands = cliMap.commands ?? [];
+  const cmsFlags = buildCmsSelectionFlags(
+    (cliMap.adapters ?? []).length > 0 ? cliMap.adapters : BUILTIN_ADAPTER_FALLBACKS
+  );
+  const cmsFlagNames = new Set(cmsFlags.map((f) => f.name));
+
+  const uniqueOptions = new Map();
+  for (const cmd of commands) {
+    for (const flag of cmd.flags ?? []) {
+      if (cmsFlagNames.has(flag.name) || GLOBAL_FLAG_NAMES.has(flag.name)) {
+        continue;
+      }
+      if (!uniqueOptions.has(flag.name)) {
+        uniqueOptions.set(flag.name, flag);
+      }
+    }
+  }
+
+  const cmdIdWidth = Math.max(16, ...commands.map((c) => c.id.length + 2));
+
+  const lines = [
+    '@cms-playground/cli — Run PHP CMSs locally in WebAssembly with zero setup',
+    '',
+    'Usage:',
+    ...commands.map((c) => `  ${c.usage}`),
+    '',
+    'Commands:',
+    ...commands.map((c) => `  ${c.id.padEnd(cmdIdWidth)}${c.description}`),
+    '',
+    'CMS Selection (pick one):',
+    ...formatFlagRows(cmsFlags),
+    '',
+    'Options:',
+    ...formatFlagRows([...uniqueOptions.values(), ...GLOBAL_FLAGS]),
+    '',
+    'Run "cms-playground <command> --help" for command-specific options.',
+    '',
+    'Environment:',
+    '  CMS_PLAYGROUND_AGENT=1 | CI=1  Enable agent mode (--json, non-interactive, no ANSI colors)',
+  ];
+
+  return lines.join('\n');
 }

@@ -211,6 +211,25 @@ describe('@cms-playground/cli run() command dispatch', () => {
     }
   });
 
+  it('prints focused per-command help for `<command> --help` and `<command> --help --json`', async () => {
+    const startHelp = await captureLogs(() => run(['start', '--help'], { env: {} }));
+    assert.equal(startHelp.result, 0);
+    assert.match(startHelp.output, /cms-playground start/);
+    assert.match(startHelp.output, /--port=/);
+    assert.match(startHelp.output, /--help/);
+    assert.equal(startHelp.output.includes('setup agent'), false);
+    assert.equal(startHelp.output.includes('cache path'), false);
+
+    const jsonHelp = await captureLogs(() => run(['fetch', '--help', '--json'], { env: {} }));
+    assert.equal(jsonHelp.result, 0);
+    const parsed = JSON.parse(jsonHelp.output);
+    assert.equal(parsed.data.command, 'fetch');
+    assert.match(parsed.data.usage, /cms-playground fetch/);
+    assert.ok(Array.isArray(parsed.data.flags));
+    assert.ok(parsed.data.flags.some((f) => f.name === '--verify-status'));
+    assert.equal(typeof parsed.data.help, 'string');
+  });
+
   it('lists registered CMS adapters for list command', async () => {
     const { result, output } = await captureLogs(() => run(['list']));
     assert.equal(result, 0);
