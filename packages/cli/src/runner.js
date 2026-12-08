@@ -904,6 +904,67 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   }
 
   if (command === 'run-blueprint') {
+    if (options.dryRun) {
+      if (!resolvedBlueprint) {
+        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+        throw new PlaygroundError('A --blueprint file or URL is required for run-blueprint', {
+          code: 'missing_option',
+          exitCode: EXIT_CODES.VALIDATION,
+          recovery: `cms-playground run-blueprint ${cmsFlag} --blueprint=./blueprint.json`,
+          suggestions: ['Pass --blueprint=<file-or-url> to specify the Blueprint to run.'],
+        });
+      }
+
+      const { loadBlueprint, validateBlueprintSteps } = await import('@cms-playground/core');
+      const { blueprint } = await loadBlueprint(resolvedBlueprint);
+      const effectivePhp = String(
+        options.php ?? blueprint?.preferredVersions?.php ?? adapter.defaultPhp ?? '8.4'
+      );
+      const effectiveVersion =
+        cmsVersion ?? blueprint?.preferredVersions?.[adapter.name] ?? adapter.defaultVersion ?? null;
+
+      if (adapter.supportedPhp && !adapter.supportedPhp.includes(effectivePhp)) {
+        throw new PlaygroundError(
+          `${adapter.label} does not support PHP ${effectivePhp}. Supported: ${adapter.supportedPhp.join(', ')}`,
+          {
+            code: 'invalid_php_version',
+            exitCode: EXIT_CODES.VALIDATION,
+            recovery: `cms-playground run-blueprint --${adapter.name} --php=${adapter.defaultPhp ?? adapter.supportedPhp[0]} --blueprint=${options.blueprint}`,
+            suggestions: [`Supported PHP versions for ${adapter.label}: ${adapter.supportedPhp.join(', ')}`],
+          }
+        );
+      }
+
+      validateBlueprintSteps(blueprint, {
+        adapterSteps: adapter.blueprintSteps ?? {},
+        adapterStepSchemas: adapter.blueprintStepSchemas ?? {},
+        source: resolvedBlueprint,
+      });
+
+      const steps = (blueprint.steps ?? []).map((step, index) => ({ index, step: step.step }));
+
+      if (options.json) {
+        emitJson({
+          cms: adapter.name,
+          version: effectiveVersion,
+          phpVersion: effectivePhp,
+          dryRun: true,
+          valid: true,
+          blueprint: resolvedBlueprint,
+          stepsCount: steps.length,
+          steps,
+        });
+      } else if (!options.quiet) {
+        console.log(
+          ui.palette.green(
+            `Blueprint valid: ${steps.length} step(s) for ${adapter.label} ${effectiveVersion ?? 'latest'} (PHP ${effectivePhp}, dry run).`
+          )
+        );
+      }
+
+      return EXIT_CODES.OK;
+    }
+
     const { runBlueprintHeadless } = await import('@cms-playground/core/server');
     const started = performance.now();
     if (!effectiveQuiet && resolvedBlueprint) {

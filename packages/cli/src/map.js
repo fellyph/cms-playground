@@ -59,6 +59,7 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS.map((flag) =>
           flag.name === '--blueprint' ? { ...flag, required: true } : flag
         ),
+        { name: '--dry-run', value: null, description: 'Validate Blueprint JSON and step schemas without booting PHP-WASM' },
         ...GLOBAL_FLAGS,
       ],
     },
