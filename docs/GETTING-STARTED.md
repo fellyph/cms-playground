@@ -152,6 +152,30 @@ npx @cms-playground/cli cli --joomla --site=./my-joomla-site -- cache:clean
 
 ---
 
+## Project Configuration (`.cms-playground.json`)
+
+Place a `.cms-playground.json` file at your project root so you can omit repeating CMS, PHP version, mounts, or Blueprint flags on every run:
+
+```json
+{
+  "cms": "joomla",
+  "version": "5.4",
+  "php": "8.4",
+  "blueprint": "./blueprint.json",
+  "autoMount": true
+}
+```
+
+The CLI walks upward from `--cwd` (or the current directory) to find `.cms-playground.json` and resolves options in this precedence order:
+
+1. Explicit CLI flags (`--joomla`, `--wp`, `--php`, `--blueprint`, `--port`, etc.)
+2. Environment variables (`CMS_PLAYGROUND_CMS`, `CMS_PLAYGROUND_VERSION`, `CMS_PLAYGROUND_PHP`, `CMS_PLAYGROUND_BLUEPRINT`)
+3. `.cms-playground.json` (with relative paths resolved from the config file's directory)
+
+Supported keys: `cms`, `version`, `php`, `blueprint`, `site`, `port`, `host`, `autoMount`, `mounts`, `mountsBeforeInstall`. Invalid or blank fields fail immediately with exit code `2`.
+
+---
+
 ## Command & Flag Reference
 
 | Command | Description |

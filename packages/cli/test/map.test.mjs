@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { registerAdapter, unregisterAdapter } from '@cms-playground/core';
 import { buildCliMap, buildCliPaths, parseCliArgs, run } from '../src/cli.js';
+
+const CLI_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 describe('@cms-playground/cli map command', () => {
   async function captureLogs(fn) {
@@ -142,5 +147,61 @@ describe('@cms-playground/cli map command', () => {
     assert.equal(jsonResult, 0);
     const parsed = JSON.parse(jsonOutput);
     assert.deepEqual(parsed.data.paths, lines);
+  });
+
+  it('includes publish-static, docs, and static publish flags on start, matching runner.js commands', () => {
+    const cliMap = buildCliMap();
+    const paths = buildCliPaths(cliMap);
+
+    const publishCmd = cliMap.commands.find((c) => c.id === 'publish-static');
+    assert.ok(publishCmd, 'Missing publish-static command in buildCliMap()');
+    for (const flag of ['--output', '--base-url', '--target', '--clean', '--fail-on-error', '--max-pages', '--exclude']) {
+      assert.ok(
+        publishCmd.flags.some((f) => f.name === flag),
+        `publish-static command missing ${flag}`
+      );
+    }
+
+    const docsCmd = cliMap.commands.find((c) => c.id === 'docs');
+    assert.ok(docsCmd, 'Missing docs command in buildCliMap()');
+
+    const startCmd = cliMap.commands.find((c) => c.id === 'start');
+    assert.ok(startCmd);
+    for (const flag of ['--publish-static', '--base-url', '--target', '--clean', '--fail-on-error', '--max-pages', '--exclude']) {
+      assert.ok(
+        startCmd.flags.some((f) => f.name === flag),
+        `start command missing ${flag}`
+      );
+    }
+
+    for (const adapter of cliMap.adapters) {
+      assert.ok(
+        paths.includes(`cms-playground publish-static --${adapter.name}`),
+        `buildCliPaths() missing publish-static path for ${adapter.name}`
+      );
+    }
+    assert.ok(paths.includes('cms-playground docs'), 'buildCliPaths() missing cms-playground docs');
+
+    const runnerSource = readFileSync(join(CLI_ROOT, 'src/runner.js'), 'utf8');
+    const runnerCommands = new Set();
+    for (const match of runnerSource.matchAll(/if\s*\(\s*command\s*===\s*'([^']+)'/g)) {
+      const cmd = match[1];
+      if (cmd === 'setup') {
+        runnerCommands.add('setup agent');
+      } else if (cmd === 'agents') {
+        runnerCommands.add('agents init');
+      } else {
+        runnerCommands.add(cmd);
+      }
+    }
+
+    const mappedIds = new Set(cliMap.commands.map((c) => c.id));
+    for (const cmdId of runnerCommands) {
+      assert.ok(mappedIds.has(cmdId), `runner.js command "${cmdId}" missing from buildCliMap()`);
+      assert.ok(
+        paths.some((p) => p.startsWith(`cms-playground ${cmdId}`)),
+        `runner.js command "${cmdId}" missing from buildCliPaths()`
+      );
+    }
   });
 });

@@ -534,4 +534,49 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
     assert.equal(kirbyRes.location, '/panel');
     assert.deepEqual(kirbyRes.cookies, ['kirby_session=s1; Path=/', 'kirby_auth=s2; Path=/']);
   });
+
+  it('validates run-blueprint --dry-run offline without booting PHP-WASM', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-bp-dry-'));
+    try {
+      const validBp = join(workDir, 'valid.json');
+      writeFileSync(
+        validBp,
+        JSON.stringify({
+          steps: [
+            { step: 'setSiteOption', option: 'blogname', value: 'Dry Run' },
+            { step: 'writeFile', path: 'check.txt', data: 'ok' },
+          ],
+        })
+      );
+
+      const jsonRun = await captureLogs(() =>
+        run(['run-blueprint', '--wp', `--blueprint=${validBp}`, '--dry-run', '--json'])
+      );
+      assert.equal(jsonRun.result, EXIT_CODES.OK);
+      const parsed = JSON.parse(jsonRun.output);
+      assert.equal(parsed.data.dryRun, true);
+      assert.equal(parsed.data.valid, true);
+      assert.equal(parsed.data.stepsCount, 2);
+      assert.deepEqual(parsed.data.steps.map((s) => s.step), ['setSiteOption', 'writeFile']);
+
+      const humanRun = await captureLogs(() =>
+        run(['run-blueprint', '--wp', `--blueprint=${validBp}`, '--dry-run'])
+      );
+      assert.equal(humanRun.result, EXIT_CODES.OK);
+      assert.match(humanRun.output, /Blueprint valid: 2 step\(s\).*dry run/);
+
+      const invalidBp = join(workDir, 'invalid.json');
+      writeFileSync(invalidBp, JSON.stringify({ steps: [{ step: 'setSiteOption' }] }));
+      await assert.rejects(
+        () => run(['run-blueprint', '--wp', `--blueprint=${invalidBp}`, '--dry-run']),
+        (err) =>
+          err instanceof PlaygroundError &&
+          err.code === 'invalid_blueprint_step' &&
+          err.exitCode === EXIT_CODES.VALIDATION &&
+          err.pointer === '/steps/0/option'
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });

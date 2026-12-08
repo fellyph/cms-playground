@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { loadBlueprint, runBlueprint } from './blueprints.js';
+import { loadBlueprint, runBlueprint, validateBlueprintSteps } from './blueprints.js';
 import { getCacheDir } from './cache.js';
 import { EXIT_CODES, PlaygroundError } from './errors.js';
 import { createOverlayFsMountHandler, removeDirForce } from './overlay-fs.js';
@@ -326,6 +326,14 @@ async function bootSite({
     }
 
     statusLog(`Auto-mount detected ${detectedAutoMount.kind} in ${targetDir}`);
+  }
+
+  if (loadedBlueprint) {
+    validateBlueprintSteps(loadedBlueprint.blueprint, {
+      adapterSteps: adapter.blueprintSteps ?? {},
+      adapterStepSchemas: adapter.blueprintStepSchemas ?? {},
+      source: blueprintSource,
+    });
   }
 
   const siteLock = absSite ? acquireSiteLock(absSite, adapter.name) : null;
