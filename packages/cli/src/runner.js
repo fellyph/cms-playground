@@ -115,6 +115,8 @@ Options:
   --php=<version>                PHP version (e.g. 8.3, 8.4, 8.5)
   --port=<number>                Local HTTP port (default: 8790)
   --host=<address>               Bind address (default: 127.0.0.1)
+  --login                        Enable local /__login auto-login endpoint on start
+  --open                         Open the local site (or /__login) URL in your default browser on start
   --site=<dir>                   Mount an existing local site directory instead of a fresh bundle
   --reset                        Re-initialize a persistent --site directory from a fresh bundle
   --blueprint=<src>              Blueprint JSON file path or URL to execute after boot
@@ -248,6 +250,8 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     blueprint: null,
     output: null,
     publishStatic: null,
+    login: false,
+    open: false,
     baseUrl: null,
     target: 'local',
     clean: false,
@@ -364,6 +368,16 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
 
     if (arg === '--reset') {
       options.reset = true;
+      continue;
+    }
+
+    if (arg === '--login') {
+      options.login = true;
+      continue;
+    }
+
+    if (arg === '--open') {
+      options.open = true;
       continue;
     }
 
@@ -946,6 +960,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         autoMount: resolvedAutoMount,
         blueprintSource: resolvedBlueprint,
         publishStatic: publishStaticConfig,
+        autoLogin: options.login,
         verbosity: options.verbosity,
         quiet: effectiveQuiet,
         log: effectiveQuiet ? () => {} : reporter.log,
@@ -961,6 +976,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       emitJson({
         url: instance.url,
         adminUrl: instance.adminUrl,
+        ...(instance.loginUrl ? { loginUrl: instance.loginUrl } : {}),
         ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
         username: instance.username,
         password: instance.password,
@@ -974,6 +990,15 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       console.log('');
       console.log(ui.renderStartBanner({ adapter, instance, durationMs, siteDir: resolvedSite }));
       reporter.startRequestLogging();
+    }
+
+    if (options.open) {
+      const { openInBrowser } = await import('./open-browser.js');
+      openInBrowser(instance.loginUrl ?? instance.url, {
+        env,
+        agentMode: options.agentMode,
+        json: options.json,
+      });
     }
 
     const shutdown = async () => {

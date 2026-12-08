@@ -336,3 +336,25 @@ export function parseMountSpec(spec, baseDir = process.cwd()) {
     vfsPath,
   };
 }
+
+/**
+ * Extracts Set-Cookie header values from a normalized or raw response headers object.
+ */
+export function extractSetCookies(headers = {}) {
+  for (const [key, value] of Object.entries(headers ?? {})) {
+    if (key.toLowerCase() === 'set-cookie') {
+      return Array.isArray(value) ? value.map(String) : [String(value)];
+    }
+  }
+  return [];
+}
+
+/**
+ * Formats Set-Cookie strings into a Cookie request header value.
+ */
+export function toCookieHeader(setCookies = []) {
+  return setCookies
+    .map((line) => String(line).split(';', 1)[0].trim())
+    .filter(Boolean)
+    .join('; ');
+}
