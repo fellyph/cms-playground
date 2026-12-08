@@ -69,6 +69,30 @@ describe('@cms-playground/core server lifecycle and error paths', () => {
     );
   });
 
+  it('rejects invalid blueprint steps in bootSite before calling resolveBundle or booting PHP-WASM', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-preboot-bp-'));
+    let bundleCalled = false;
+    const bpPath = join(workDir, 'bad-bp.json');
+    writeFileSync(bpPath, JSON.stringify({ steps: [{ step: 'unknownStep' }] }));
+
+    const adapter = createBaseAdapter({
+      async resolveBundle() {
+        bundleCalled = true;
+        return { version: '1.0' };
+      },
+    });
+
+    try {
+      await assert.rejects(
+        () => runBlueprintHeadless({ adapter, blueprintSource: bpPath, quiet: true }),
+        (err) => err.code === 'invalid_blueprint_step' && err.pointer === '/steps/0/step'
+      );
+      assert.equal(bundleCalled, false);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
   it('serves adapter static assets for GET/HEAD and returns HTTP 500 when serveStatic throws', async () => {
     const adapter = createBaseAdapter({
       async serveStatic({ request }) {
