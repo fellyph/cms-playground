@@ -65,6 +65,44 @@ export function extractPhpErrors(text) {
   return Array.from(new Set(matches.map((line) => line.trim())));
 }
 
+function decodeBasicHtmlEntities(text) {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;/g, "'");
+}
+
+/**
+ * Extracts `<title>` and a bounded plain-text excerpt from an HTML/text response body.
+ */
+export function summarizeHtmlBody(bodyText, { maxExcerptChars = 400 } = {}) {
+  const raw = String(bodyText ?? '');
+  const titleMatch = raw.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch
+    ? decodeBasicHtmlEntities(titleMatch[1]).replace(/\s+/g, ' ').trim() || null
+    : null;
+
+  const stripped = decodeBasicHtmlEntities(
+    raw
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const excerpt =
+    stripped.length > maxExcerptChars
+      ? `${stripped.slice(0, maxExcerptChars).trimEnd()}...`
+      : stripped;
+
+  return { title, excerpt };
+}
+
 /**
  * Boots an ephemeral PHP-WASM instance on port 0, fetches `[path]`, optionally writes `--output`,
  * enforces `--verify-status` / `--fail-on-php-error`, and tears down the instance cleanly.
@@ -83,6 +121,7 @@ export async function fetchPlaygroundPage({
   quiet = false,
   showStatus = false,
   showHeaders = false,
+  summary = false,
   outputPath = null,
   verifyStatus = null,
   failOnPhpError = false,
@@ -134,6 +173,7 @@ export async function fetchPlaygroundPage({
 
     const bodyText = rawBytes.toString('utf8');
     const phpErrors = extractPhpErrors(bodyText);
+    const bodySummary = summary ? summarizeHtmlBody(bodyText) : null;
 
     if (outputPath) {
       mkdirSync(dirname(outputPath), { recursive: true });
@@ -149,6 +189,7 @@ export async function fetchPlaygroundPage({
       statusText,
       ...(showHeaders ? { headers } : {}),
       bytes: rawBytes.length,
+      ...(bodySummary ? { title: bodySummary.title, excerpt: bodySummary.excerpt } : {}),
       ...(outputPath ? { output: outputPath } : {}),
       phpErrors,
     };
