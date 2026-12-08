@@ -127,6 +127,9 @@ describe('@cms-playground/cli MCP server', () => {
       'list_adapters',
       'start_playground',
       'stop_playground',
+      'list_playgrounds',
+      'query_docs',
+      'publish_static',
       'run_blueprint',
       'run_cms_cli',
       'fetch_page',
@@ -450,5 +453,100 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
       recovery: null,
       suggestions: [],
     });
+  });
+
+  it('supports list_playgrounds, query_docs, publish_static, and ephemeral fetch_page mounts', async () => {
+    const { deps } = createMockDeps();
+    let capturedFetchStart = null;
+    let capturedEphemeralPublish = null;
+    let instancePublishCalled = false;
+
+    const server = createMcpServer({
+      ...deps,
+      startPlaygroundImpl: async (opts) => {
+        capturedFetchStart = opts;
+        const base = await deps.startPlaygroundImpl(opts);
+        return {
+          ...base,
+          publish: async (pubOpts) => {
+            instancePublishCalled = true;
+            return {
+              target: pubOpts.target,
+              outputDir: pubOpts.outputDir,
+              pages: 2,
+              assets: 1,
+              filesWritten: 3,
+              filesDeleted: 0,
+              bytes: 512,
+              warnings: [],
+              errors: [],
+              manifest: { stats: { pages: 2 } },
+            };
+          },
+        };
+      },
+      publishStaticImpl: async (opts) => {
+        capturedEphemeralPublish = opts;
+        return {
+          target: opts.target,
+          outputDir: opts.outputDir,
+          pages: 1,
+          assets: 0,
+          filesWritten: 1,
+          filesDeleted: 0,
+          bytes: 120,
+          warnings: [],
+          errors: [],
+          manifest: { stats: { pages: 1 } },
+        };
+      },
+    });
+
+    const call = async (id, name, args = {}) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.equal(res.result.isError, false, res.result.content[0].text);
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    const emptyList = await call(1, 'list_playgrounds');
+    assert.deepEqual(emptyList.instances, []);
+
+    const started = await call(2, 'start_playground', { cms: 'joomla', site: './my-site' });
+    const activeList = await call(3, 'list_playgrounds');
+    assert.equal(activeList.instances.length, 1);
+    assert.equal(activeList.instances[0].id, started.id);
+    assert.equal(activeList.instances[0].cms, 'joomla');
+
+    const docs = await call(4, 'query_docs', { includeBlueprintSteps: true });
+    assert.equal(docs.mode, 'list');
+    assert.ok(Array.isArray(docs.topics) && docs.topics.length > 0);
+    assert.ok(Array.isArray(docs.blueprintSteps) && docs.blueprintSteps.length >= 4);
+
+    const instPub = await call(5, 'publish_static', { id: started.id, outputDir: './dist' });
+    assert.equal(instancePublishCalled, true);
+    assert.equal(instPub.filesWritten, 3);
+    assert.equal(instPub.manifest, undefined);
+
+    const ephPub = await call(6, 'publish_static', { cms: 'joomla', outputDir: './out', clean: true });
+    assert.equal(capturedEphemeralPublish.clean, true);
+    assert.equal(ephPub.filesWritten, 1);
+
+    await call(7, 'fetch_page', {
+      cms: 'joomla',
+      path: '/',
+      mounts: ['./a:/var/www/html/a'],
+      mountsBeforeInstall: ['./b:/var/www/html/b'],
+    });
+    assert.equal(capturedFetchStart.mounts.length, 1);
+    assert.equal(capturedFetchStart.mounts[0].vfsPath, '/var/www/html/a');
+    assert.equal(capturedFetchStart.mountsBeforeInstall.length, 1);
+    assert.equal(capturedFetchStart.mountsBeforeInstall[0].vfsPath, '/var/www/html/b');
+
+    await server.closeAll();
   });
 });
