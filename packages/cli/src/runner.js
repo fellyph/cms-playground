@@ -145,8 +145,12 @@ Setup Agent Options (cms-playground setup agent):
   --force                        Overwrite locally modified skill files
 
 Fetch Options (cms-playground fetch [path]):
-  --status                       Report HTTP status line
+  --status                       Report HTTP status line only
   --headers                      Include HTTP response headers
+  --body                         Print response body to stdout (and include body in --json)
+  --method=<verb>                HTTP method (default: GET)
+  --header=<name: value>         Custom HTTP request header (repeatable)
+  --data=<payload>               HTTP request body payload (for POST, PUT, PATCH)
   --output=<file>                Write response body to a file
   --verify-status=<code>         Exit non-zero if HTTP status does not equal <code>
   --fail-on-php-error            Exit non-zero if PHP warnings, notices, or fatal errors are detected
@@ -266,6 +270,10 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     force: false,
     status: false,
     headers: false,
+    body: false,
+    method: 'GET',
+    requestHeaders: {},
+    data: null,
     verifyStatus: null,
     failOnPhpError: false,
     verbosity: 'normal',
@@ -342,6 +350,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
 
     if (arg === '--headers') {
       options.headers = true;
+      continue;
+    }
+
+    if (arg === '--body') {
+      options.body = true;
       continue;
     }
 
@@ -475,6 +488,36 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           break;
         case 'agent':
           options.agents.push(nextValue());
+          break;
+        case 'method': {
+          const verb = nextValue().trim().toUpperCase();
+          if (!/^[A-Z]+$/.test(verb)) {
+            throw new PlaygroundError(`Invalid HTTP method: ${verb}`, {
+              code: 'invalid_option',
+              exitCode: EXIT_CODES.VALIDATION,
+              suggestions: ['Pass a valid HTTP method such as GET, POST, PUT, PATCH, DELETE, or HEAD.'],
+            });
+          }
+          options.method = verb;
+          break;
+        }
+        case 'header': {
+          const rawHeader = nextValue();
+          const colonIdx = rawHeader.indexOf(':');
+          const headerName = colonIdx === -1 ? '' : rawHeader.slice(0, colonIdx).trim();
+          const headerVal = colonIdx === -1 ? '' : rawHeader.slice(colonIdx + 1).trim();
+          if (colonIdx === -1 || !headerName) {
+            throw new PlaygroundError(`Invalid --header value "${rawHeader}". Expected "Name: Value".`, {
+              code: 'invalid_option',
+              exitCode: EXIT_CODES.VALIDATION,
+              suggestions: ['Pass --header="Accept: application/json".'],
+            });
+          }
+          options.requestHeaders[headerName.toLowerCase()] = headerVal;
+          break;
+        }
+        case 'data':
+          options.data = nextValue();
           break;
         case 'verify-status': {
           const code = Number(nextValue());
@@ -1160,9 +1203,13 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       fetched = await fetchPlaygroundPage({
         adapter,
         path: subcommand ?? '/',
+        method: options.method,
+        requestHeaders: options.requestHeaders,
+        requestBody: options.data,
         version: cmsVersion,
         phpVersion: options.php,
         site: resolvedSite,
+        reset: options.reset,
         mountsBeforeInstall: options.mountsBeforeInstall,
         mounts: options.mounts,
         autoMount: resolvedAutoMount,
@@ -1171,6 +1218,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         quiet: effectiveQuiet,
         showStatus: options.status,
         showHeaders: options.headers,
+        showBody: options.body,
         outputPath: resolvedOutput,
         verifyStatus: options.verifyStatus,
         failOnPhpError: options.failOnPhpError,
@@ -1181,22 +1229,36 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       throw error;
     }
     stderrReporter.stop();
-    const { result } = fetched;
+    const { result, bodyText } = fetched;
 
     if (options.json) {
       emitJson(result);
     } else if (!options.quiet) {
-      console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
-      if (options.headers && result.headers) {
-        for (const [name, value] of Object.entries(result.headers)) {
-          console.log(`${name}: ${value}`);
+      const statusOnly = options.status && !options.headers && !options.body && !result.output;
+      if (statusOnly) {
+        console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
+      } else if (options.body && !options.status && !options.headers && !result.output) {
+        console.log(bodyText);
+        if (result.phpErrors.length > 0) {
+          console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
         }
-      }
-      if (result.output) {
-        console.log(`Fetched ${result.path} -> ${result.output} (${result.bytes} bytes).`);
-      }
-      if (result.phpErrors.length > 0) {
-        console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
+      } else {
+        console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
+        if (options.headers && result.headers) {
+          for (const [name, value] of Object.entries(result.headers)) {
+            console.log(`${name}: ${value}`);
+          }
+        }
+        if (options.body) {
+          console.log('');
+          console.log(bodyText);
+        }
+        if (result.output) {
+          console.log(`Fetched ${result.path} -> ${result.output} (${result.bytes} bytes).`);
+        }
+        if (result.phpErrors.length > 0) {
+          console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
+        }
       }
     }
 

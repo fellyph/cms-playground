@@ -165,4 +165,78 @@ describe('@cms-playground/cli fetch command', () => {
 
     assert.equal(closeCount, 2);
   });
+
+  it('forwards --reset, --method, --header, --data, and supports --body output', async () => {
+    const parsed = parseCliArgs([
+      'fetch',
+      '/api/items',
+      '--joomla',
+      '--site=./my-site',
+      '--reset',
+      '--body',
+      '--method=post',
+      '--header=Content-Type: application/json',
+      '--header=X-Test: one',
+      '--data={"name":"demo"}',
+    ]);
+
+    assert.equal(parsed.options.reset, true);
+    assert.equal(parsed.options.body, true);
+    assert.equal(parsed.options.method, 'POST');
+    assert.deepEqual(parsed.options.requestHeaders, {
+      'content-type': 'application/json',
+      'x-test': 'one',
+    });
+    assert.equal(parsed.options.data, '{"name":"demo"}');
+
+    assert.throws(
+      () => parseCliArgs(['fetch', '--joomla', '--header=InvalidHeader']),
+      (err) => err.exitCode === EXIT_CODES.VALIDATION
+    );
+    assert.throws(
+      () => parseCliArgs(['fetch', '--joomla', '--method=123']),
+      (err) => err.exitCode === EXIT_CODES.VALIDATION
+    );
+
+    let capturedStartOpts = null;
+    let capturedFetchOpts = null;
+
+    const { result, bodyText } = await fetchPlaygroundPage({
+      adapter: mockAdapter,
+      path: '/api/items',
+      method: parsed.options.method,
+      requestHeaders: parsed.options.requestHeaders,
+      requestBody: parsed.options.data,
+      site: './my-site',
+      reset: parsed.options.reset,
+      showBody: parsed.options.body,
+      log: () => {},
+      startPlaygroundImpl: async (opts) => {
+        capturedStartOpts = opts;
+        return {
+          url: 'http://127.0.0.1:9999',
+          version: '5.4',
+          phpVersion: '8.4',
+          close: async () => {},
+        };
+      },
+      fetchImpl: async (url, init) => {
+        capturedFetchOpts = { url, ...init };
+        return {
+          status: 201,
+          statusText: 'Created',
+          headers: new Headers({ 'content-type': 'application/json' }),
+          arrayBuffer: async () => Buffer.from('{"created":true}'),
+        };
+      },
+    });
+
+    assert.equal(capturedStartOpts.reset, true);
+    assert.equal(capturedFetchOpts.method, 'POST');
+    assert.equal(capturedFetchOpts.headers['x-test'], 'one');
+    assert.equal(capturedFetchOpts.body, '{"name":"demo"}');
+    assert.equal(result.method, 'POST');
+    assert.equal(result.body, '{"created":true}');
+    assert.equal(bodyText, '{"created":true}');
+  });
 });
