@@ -1,0 +1,618 @@
+{
+  "meta": {
+    "timestamp": "2026-12-08T09:43:45.401Z",
+    "os": "darwin 27.2.0",
+    "cpu": "Apple M4 Pro (12 cores)",
+    "memoryGb": 24,
+    "node": "v22.16.0",
+    "phpVersion": "8.4",
+    "wpVersion": "latest",
+    "targets": {
+      "cmsPlaygroundCli": {
+        "version": "0.4.0",
+        "phpWasmNode": "3.1.62"
+      },
+      "wpPlaygroundCli": {
+        "version": "3.1.68",
+        "phpWasmNode": "3.1.68",
+        "bin": "/Users/fellyph/.npm/_npx/3b7824ec561ce8ed/node_modules/@wp-playground/cli/wp-playground.js"
+      }
+    }
+  },
+  "coldBoot": {
+    "cmsPlayground": {
+      "readyMs": 5881.6,
+      "stopMs": 24.2,
+      "peakRssMb": 700.9
+    },
+    "wpPlaygroundW1": {
+      "readyMs": 7380.3,
+      "stopMs": 223.1,
+      "peakRssMb": 869.9
+    }
+  },
+  "warmBoot": {
+    "cmsPlayground": {
+      "readyMs": {
+        "count": 3,
+        "min": 488.3,
+        "p50": 506.8,
+        "p95": 507.1,
+        "p99": 507.1,
+        "max": 507.1,
+        "mean": 500.7
+      },
+      "stopMs": {
+        "count": 3,
+        "min": 8.5,
+        "p50": 9,
+        "p95": 9.9,
+        "p99": 9.9,
+        "max": 9.9,
+        "mean": 9.1
+      },
+      "peakRssMb": {
+        "count": 3,
+        "min": 390.5,
+        "p50": 393,
+        "p95": 393.7,
+        "p99": 393.7,
+        "max": 393.7,
+        "mean": 392.4
+      }
+    },
+    "wpPlaygroundW1": {
+      "readyMs": {
+        "count": 3,
+        "min": 5861.8,
+        "p50": 6124,
+        "p95": 6265.5,
+        "p99": 6265.5,
+        "max": 6265.5,
+        "mean": 6083.8
+      },
+      "stopMs": {
+        "count": 3,
+        "min": 171.9,
+        "p50": 176,
+        "p95": 196.3,
+        "p99": 196.3,
+        "max": 196.3,
+        "mean": 181.4
+      },
+      "peakRssMb": {
+        "count": 3,
+        "min": 799.1,
+        "p50": 800.7,
+        "p95": 802.4,
+        "p99": 802.4,
+        "max": 802.4,
+        "mean": 800.7
+      }
+    },
+    "wpPlaygroundDefault": {
+      "readyMs": {
+        "count": 3,
+        "min": 6278.7,
+        "p50": 6397.2,
+        "p95": 6593.4,
+        "p99": 6593.4,
+        "max": 6593.4,
+        "mean": 6423.1
+      },
+      "stopMs": {
+        "count": 3,
+        "min": 181.2,
+        "p50": 189.7,
+        "p95": 195.4,
+        "p99": 195.4,
+        "max": 195.4,
+        "mean": 188.8
+      },
+      "peakRssMb": {
+        "count": 3,
+        "min": 1606.6,
+        "p50": 1731.4,
+        "p95": 1795.6,
+        "p99": 1795.6,
+        "max": 1795.6,
+        "mean": 1711.2
+      }
+    }
+  },
+  "httpSequential": {
+    "cmsPlayground": {
+      "home": {
+        "path": "/",
+        "status": 200,
+        "bodyBytes": 69310,
+        "latencyMs": {
+          "count": 20,
+          "min": 207.7,
+          "p50": 212.7,
+          "p95": 225.7,
+          "p99": 228.9,
+          "max": 228.9,
+          "mean": 213.6
+        }
+      },
+      "login": {
+        "path": "/wp-login.php",
+        "status": 200,
+        "bodyBytes": 5730,
+        "latencyMs": {
+          "count": 20,
+          "min": 143.1,
+          "p50": 148.7,
+          "p95": 156.6,
+          "p99": 164.9,
+          "max": 164.9,
+          "mean": 149.8
+        }
+      },
+      "restPosts": {
+        "path": "/?rest_route=/wp/v2/posts",
+        "status": 200,
+        "bodyBytes": 2015,
+        "latencyMs": {
+          "count": 20,
+          "min": 157.3,
+          "p50": 160.1,
+          "p95": 234.9,
+          "p99": 237.4,
+          "max": 237.4,
+          "mean": 168.5
+        }
+      },
+      "restPretty": {
+        "path": "/wp-json/wp/v2/posts",
+        "status": 200,
+        "bodyBytes": 69310,
+        "latencyMs": {
+          "count": 20,
+          "min": 334.5,
+          "p50": 351.1,
+          "p95": 381.6,
+          "p99": 404.4,
+          "max": 404.4,
+          "mean": 355.6
+        }
+      },
+      "staticJquery": {
+        "path": "/wp-includes/js/jquery/jquery.min.js",
+        "status": 200,
+        "bodyBytes": 87553,
+        "latencyMs": {
+          "count": 20,
+          "min": 0.4,
+          "p50": 0.5,
+          "p95": 1,
+          "p99": 1.2,
+          "max": 1.2,
+          "mean": 0.5
+        }
+      }
+    },
+    "wpPlaygroundW1": {
+      "home": {
+        "path": "/",
+        "status": 200,
+        "bodyBytes": 69754,
+        "latencyMs": {
+          "count": 20,
+          "min": 389.1,
+          "p50": 419.9,
+          "p95": 442.4,
+          "p99": 467.9,
+          "max": 467.9,
+          "mean": 420.3
+        }
+      },
+      "login": {
+        "path": "/wp-login.php",
+        "status": 200,
+        "bodyBytes": 5730,
+        "latencyMs": {
+          "count": 20,
+          "min": 331.4,
+          "p50": 346.5,
+          "p95": 367.7,
+          "p99": 379.5,
+          "max": 379.5,
+          "mean": 347.3
+        }
+      },
+      "restPosts": {
+        "path": "/?rest_route=/wp/v2/posts",
+        "status": 200,
+        "bodyBytes": 1901,
+        "latencyMs": {
+          "count": 20,
+          "min": 341.5,
+          "p50": 343.8,
+          "p95": 375.5,
+          "p99": 399.1,
+          "max": 399.1,
+          "mean": 352
+        }
+      },
+      "restPretty": {
+        "path": "/wp-json/wp/v2/posts",
+        "status": 200,
+        "bodyBytes": 1901,
+        "latencyMs": {
+          "count": 20,
+          "min": 340.6,
+          "p50": 356.4,
+          "p95": 367.5,
+          "p99": 376.4,
+          "max": 376.4,
+          "mean": 354.7
+        }
+      },
+      "staticJquery": {
+        "path": "/wp-includes/js/jquery/jquery.min.js",
+        "status": 200,
+        "bodyBytes": 87553,
+        "latencyMs": {
+          "count": 20,
+          "min": 0.7,
+          "p50": 0.8,
+          "p95": 1.2,
+          "p99": 1.9,
+          "max": 1.9,
+          "mean": 0.9
+        }
+      }
+    },
+    "wpPlaygroundDefault": {
+      "home": {
+        "path": "/",
+        "status": 200,
+        "bodyBytes": 69754,
+        "latencyMs": {
+          "count": 20,
+          "min": 401.3,
+          "p50": 430.1,
+          "p95": 535.8,
+          "p99": 541.3,
+          "max": 541.3,
+          "mean": 442.5
+        }
+      },
+      "login": {
+        "path": "/wp-login.php",
+        "status": 200,
+        "bodyBytes": 5730,
+        "latencyMs": {
+          "count": 20,
+          "min": 347.7,
+          "p50": 364.4,
+          "p95": 383.9,
+          "p99": 394.8,
+          "max": 394.8,
+          "mean": 366.6
+        }
+      },
+      "restPosts": {
+        "path": "/?rest_route=/wp/v2/posts",
+        "status": 200,
+        "bodyBytes": 1901,
+        "latencyMs": {
+          "count": 20,
+          "min": 350.9,
+          "p50": 358.4,
+          "p95": 378.9,
+          "p99": 436.6,
+          "max": 436.6,
+          "mean": 364.7
+        }
+      },
+      "restPretty": {
+        "path": "/wp-json/wp/v2/posts",
+        "status": 200,
+        "bodyBytes": 1901,
+        "latencyMs": {
+          "count": 20,
+          "min": 354.7,
+          "p50": 367,
+          "p95": 381.9,
+          "p99": 387.6,
+          "max": 387.6,
+          "mean": 370
+        }
+      },
+      "staticJquery": {
+        "path": "/wp-includes/js/jquery/jquery.min.js",
+        "status": 200,
+        "bodyBytes": 87553,
+        "latencyMs": {
+          "count": 20,
+          "min": 0.9,
+          "p50": 1.1,
+          "p95": 2.4,
+          "p99": 19,
+          "max": 19,
+          "mean": 2.1
+        }
+      }
+    }
+  },
+  "httpConcurrency": {
+    "cmsPlayground": {
+      "c1": {
+        "concurrency": 1,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 6895.9,
+        "reqPerSec": 4.64,
+        "latencyMs": {
+          "count": 32,
+          "min": 194,
+          "p50": 197.7,
+          "p95": 213.9,
+          "p99": 218.2,
+          "max": 218.2,
+          "mean": 200.7
+        }
+      },
+      "c4": {
+        "concurrency": 4,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 6403.9,
+        "reqPerSec": 5,
+        "latencyMs": {
+          "count": 32,
+          "min": 205.8,
+          "p50": 952.3,
+          "p95": 1023.2,
+          "p99": 1391.1,
+          "max": 1391.1,
+          "mean": 748
+        }
+      },
+      "c8": {
+        "concurrency": 8,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 6358.6,
+        "reqPerSec": 5.03,
+        "latencyMs": {
+          "count": 32,
+          "min": 198.9,
+          "p50": 991.3,
+          "p95": 3731.9,
+          "p99": 5139.5,
+          "max": 5139.5,
+          "mean": 1398.8
+        }
+      },
+      "peakRssMb": 430.1
+    },
+    "wpPlaygroundW1": {
+      "c1": {
+        "concurrency": 1,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 13274.3,
+        "reqPerSec": 2.41,
+        "latencyMs": {
+          "count": 32,
+          "min": 380.6,
+          "p50": 396.3,
+          "p95": 426.3,
+          "p99": 448.4,
+          "max": 448.4,
+          "mean": 399.5
+        }
+      },
+      "c4": {
+        "concurrency": 4,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 15692,
+        "reqPerSec": 2.04,
+        "latencyMs": {
+          "count": 32,
+          "min": 794.7,
+          "p50": 1594.7,
+          "p95": 4257.1,
+          "p99": 5279.2,
+          "max": 5279.2,
+          "mean": 1943.3
+        }
+      },
+      "c8": {
+        "concurrency": 8,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 13339.3,
+        "reqPerSec": 2.4,
+        "latencyMs": {
+          "count": 32,
+          "min": 3066.1,
+          "p50": 3304.2,
+          "p95": 3533.6,
+          "p99": 3579.3,
+          "max": 3579.3,
+          "mean": 3306.9
+        }
+      },
+      "peakRssMb": 789.5
+    },
+    "wpPlaygroundDefault": {
+      "c1": {
+        "concurrency": 1,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 13943.2,
+        "reqPerSec": 2.3,
+        "latencyMs": {
+          "count": 32,
+          "min": 383.3,
+          "p50": 419.4,
+          "p95": 456.8,
+          "p99": 475.9,
+          "max": 475.9,
+          "mean": 419.2
+        }
+      },
+      "c4": {
+        "concurrency": 4,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 6780.1,
+        "reqPerSec": 4.72,
+        "latencyMs": {
+          "count": 32,
+          "min": 511.5,
+          "p50": 715.5,
+          "p95": 1472.2,
+          "p99": 1495.6,
+          "max": 1495.6,
+          "mean": 803.8
+        }
+      },
+      "c8": {
+        "concurrency": 8,
+        "requests": 32,
+        "errors": 0,
+        "totalMs": 3736.6,
+        "reqPerSec": 8.56,
+        "latencyMs": {
+          "count": 32,
+          "min": 427.2,
+          "p50": 505.3,
+          "p95": 1804.7,
+          "p99": 1805.7,
+          "max": 1805.7,
+          "mean": 839
+        }
+      },
+      "peakRssMb": 1820.5
+    }
+  },
+  "blueprint": {
+    "cmsPlayground": {
+      "durationMs": {
+        "count": 3,
+        "min": 409.3,
+        "p50": 475.4,
+        "p95": 801.9,
+        "p99": 801.9,
+        "max": 801.9,
+        "mean": 562.2
+      },
+      "peakRssMb": {
+        "count": 3,
+        "min": 336.9,
+        "p50": 351.6,
+        "p95": 359.5,
+        "p99": 359.5,
+        "max": 359.5,
+        "mean": 349.3
+      }
+    },
+    "wpPlaygroundW1": {
+      "durationMs": {
+        "count": 3,
+        "min": 6618.9,
+        "p50": 7208.1,
+        "p95": 7502,
+        "p99": 7502,
+        "max": 7502,
+        "mean": 7109.7
+      },
+      "peakRssMb": {
+        "count": 3,
+        "min": 1422.4,
+        "p50": 1580.4,
+        "p95": 1589.9,
+        "p99": 1589.9,
+        "max": 1589.9,
+        "mean": 1530.9
+      }
+    }
+  },
+  "agentWorkflows": {
+    "discovery": {
+      "cmsPlaygroundMapJson": {
+        "durationMs": 46.8,
+        "bytes": 25522,
+        "estTokens": 6381,
+        "machineParseable": true
+      },
+      "wpPlaygroundHelp": {
+        "durationMs": 288.3,
+        "bytes": 6929,
+        "estTokens": 1733,
+        "machineParseable": false
+      }
+    },
+    "editVerifyLoop3x": {
+      "cmsPlaygroundMcpStateful": {
+        "bootMs": 395.1,
+        "perEditVerifyMs": {
+          "count": 3,
+          "min": 212.2,
+          "p50": 213.6,
+          "p95": 239.2,
+          "p99": 239.2,
+          "max": 239.2,
+          "mean": 221.7
+        },
+        "totalLoopMs": 1121.3,
+        "verifiedEdits": 3,
+        "totalResponseBytes": 2793,
+        "estResponseTokens": 699
+      },
+      "cmsPlaygroundFetchStateless": {
+        "perEditVerifyMs": {
+          "count": 3,
+          "min": 651.7,
+          "p50": 654,
+          "p95": 667.6,
+          "p99": 667.6,
+          "max": 667.6,
+          "mean": 657.8
+        },
+        "totalLoopMs": 1975.8,
+        "verifiedEdits": 0,
+        "totalResponseBytes": 1380,
+        "estResponseTokens": 345
+      },
+      "wpPlaygroundStateless": {
+        "perEditVerifyMs": {
+          "count": 3,
+          "min": 7445.3,
+          "p50": 7621.7,
+          "p95": 7866.5,
+          "p99": 7866.5,
+          "max": 7866.5,
+          "mean": 7644.5
+        },
+        "totalLoopMs": 22934.2,
+        "verifiedEdits": 3,
+        "totalResponseBytes": 209388,
+        "estResponseTokens": 52347
+      },
+      "wpPlaygroundStateful": {
+        "bootMs": 6650.2,
+        "perEditVerifyMs": {
+          "count": 3,
+          "min": 406.7,
+          "p50": 411,
+          "p95": 416.6,
+          "p99": 416.6,
+          "max": 416.6,
+          "mean": 411.4
+        },
+        "totalLoopMs": 8073.5,
+        "verifiedEdits": 3,
+        "totalResponseBytes": 209388,
+        "estResponseTokens": 52347
+      }
+    }
+  }
+}

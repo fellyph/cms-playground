@@ -610,4 +610,18 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
       rmSync(workDir, { recursive: true, force: true });
     }
   });
+
+  it('parses --workers=<n|auto> and rejects invalid worker counts', () => {
+    assert.equal(parseCliArgs(['start', '--wp']).options.workers, 1);
+    assert.equal(parseCliArgs(['start', '--wp', '--workers=4']).options.workers, 4);
+    assert.equal(parseCliArgs(['start', '--wp', '--workers', 'auto']).options.workers, 'auto');
+    assert.throws(
+      () => parseCliArgs(['start', '--wp', '--workers=0']),
+      (err) => err instanceof PlaygroundError && err.code === 'invalid_option'
+    );
+    assert.throws(
+      () => parseCliArgs(['start', '--wp', '--workers=abc']),
+      (err) => err instanceof PlaygroundError && err.code === 'invalid_option'
+    );
+  });
 });

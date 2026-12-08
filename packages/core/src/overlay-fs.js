@@ -118,7 +118,11 @@ function makeSyntheticStat({ mode, size, mtimeMs, isDir }) {
  * Creates a mount handler compatible with `php.mount(vfsPath, handler)` that overlays
  * an ephemeral writable `upperDir` on top of an immutable read-only `lowerDir`.
  */
-export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack = null, recorder = null } = {}) {
+export function createOverlayFsMountHandler(
+  lowerDir,
+  upperDir,
+  { preloadedPack = null, recorder = null, sharedUpper = false } = {}
+) {
   const lowerRoot = realpathSync(lowerDir);
   mkdirSync(upperDir, { recursive: true });
   const upperRoot = realpathSync(upperDir);
@@ -193,7 +197,7 @@ export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack 
   }
 
   function getUpperStat(relPath) {
-    if (!upperPaths.has(relPath)) {
+    if (!sharedUpper && !upperPaths.has(relPath)) {
       return null;
     }
     if (relPath && whiteouts.has(relPath)) {
@@ -252,7 +256,7 @@ export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack 
     if (!relPath) {
       return upperRoot;
     }
-    if (upperPaths.has(relPath) && existsSync(uPath)) {
+    if ((sharedUpper || upperPaths.has(relPath)) && existsSync(uPath)) {
       whiteouts.delete(relPath);
       return uPath;
     }
@@ -322,7 +326,7 @@ export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack 
         names.add(name);
       }
     }
-    if (upperPaths.has(relPath)) {
+    if (sharedUpper || upperPaths.has(relPath)) {
       try {
         for (const name of readdirSync(upperHostPath(relPath))) {
           const childRel = joinRel(relPath, name);
@@ -515,7 +519,7 @@ export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack 
           }
           NODEFS.tryFSOperation(() => {
             const uPath = upperHostPath(rel);
-            if (upperPaths.has(rel) && existsSync(uPath)) {
+            if ((sharedUpper || upperPaths.has(rel)) && existsSync(uPath)) {
               unlinkSync(uPath);
             }
           });
@@ -539,7 +543,7 @@ export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack 
           }
           NODEFS.tryFSOperation(() => {
             const uPath = upperHostPath(rel);
-            if (upperPaths.has(rel) && existsSync(uPath)) {
+            if ((sharedUpper || upperPaths.has(rel)) && existsSync(uPath)) {
               rmdirSync(uPath);
             }
           });
@@ -564,7 +568,7 @@ export function createOverlayFsMountHandler(lowerDir, upperDir, { preloadedPack 
           const uPath = upperHostPath(rel);
           NODEFS.tryFSOperation(() => {
             mkdirSync(dirname(uPath), { recursive: true });
-            if (upperPaths.has(rel) && existsSync(uPath)) {
+            if ((sharedUpper || upperPaths.has(rel)) && existsSync(uPath)) {
               unlinkSync(uPath);
             }
             symlinkSync(oldPath, uPath);

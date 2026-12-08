@@ -157,6 +157,7 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     portExplicit: false,
     host: '127.0.0.1',
     hostExplicit: false,
+    workers: 1,
     readyFile: null,
     site: null,
     reset: false,
@@ -387,6 +388,26 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           options.host = nextValue();
           options.hostExplicit = true;
           break;
+        case 'workers': {
+          const rawWorkers = nextValue();
+          if (String(rawWorkers).trim().toLowerCase() === 'auto') {
+            options.workers = 'auto';
+          } else {
+            const parsedWorkers = Number(rawWorkers);
+            if (!Number.isInteger(parsedWorkers) || parsedWorkers < 1 || parsedWorkers > 32) {
+              throw new PlaygroundError(
+                `Invalid --workers value "${rawWorkers}". Expected an integer between 1 and 32, or "auto".`,
+                {
+                  code: 'invalid_option',
+                  exitCode: EXIT_CODES.VALIDATION,
+                  suggestions: ['Pass --workers=4, --workers=auto, or omit --workers for the default single worker.'],
+                }
+              );
+            }
+            options.workers = parsedWorkers;
+          }
+          break;
+        }
         case 'ready-file':
           options.readyFile = nextValue();
           break;
@@ -936,6 +957,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         blueprintSource: resolvedBlueprint,
         publishStatic: publishStaticConfig,
         autoLogin: options.login,
+        workers: options.workers,
         verbosity: options.verbosity,
         quiet: effectiveQuiet,
         log: effectiveQuiet ? () => {} : reporter.log,
@@ -959,6 +981,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       cms: adapter.name,
       version: instance.version,
       phpVersion: instance.phpVersion,
+      workers: instance.workers,
       mounts: instance.mounts,
       pid: process.pid,
     };

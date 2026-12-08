@@ -35,6 +35,7 @@ import {
   runPhpCode,
   unpackZip,
 } from './runtime.js';
+import { createWorkerPool, resolveWorkerCount } from './worker-pool.js';
 
 let staticModulePromise = null;
 function loadStaticModule() {
@@ -227,6 +228,7 @@ async function bootSite({
   reset = false,
   stageDir = null,
   allowCli = false,
+  sharedRoot = false,
   mountsBeforeInstall = [],
   mounts = [],
   autoMount = null,
@@ -339,6 +341,7 @@ async function bootSite({
   const siteLock = absSite ? acquireSiteLock(absSite, adapter.name) : null;
   let php = null;
   let upperDir = null;
+  let preparedDirUsed = null;
   let stagingDir = null;
   let ephemeralRootDir = null;
   let rootHostDir = absSite ?? stageDir ?? null;
@@ -406,7 +409,7 @@ async function bootSite({
     let info = {};
 
     const ensureEphemeralRootMounted = async () => {
-      if (!absSite && !stageDir && allowCli && adapter.cliEntrypoint) {
+      if (!absSite && !stageDir && (sharedRoot || (allowCli && adapter.cliEntrypoint))) {
         ephemeralRootDir = mkdtempSync(join(tmpdir(), `cms-pg-site-${adapter.name}-`));
         rootHostDir = ephemeralRootDir;
         await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(ephemeralRootDir));
@@ -415,8 +418,12 @@ async function bootSite({
 
     if (preparedHit) {
       debugLog(`Mounting prepared ${adapter.label} ${preparedHit.meta.version} via CoW overlay...`);
+      preparedDirUsed = preparedHit.preparedDir;
       upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
-      rootMountHandler = createOverlayFsMountHandler(preparedHit.preparedDir, upperDir, { preloadedPack });
+      rootMountHandler = createOverlayFsMountHandler(preparedHit.preparedDir, upperDir, {
+        preloadedPack,
+        sharedUpper: sharedRoot,
+      });
       await php.mount(DOCUMENT_ROOT, rootMountHandler);
       php.chdir(DOCUMENT_ROOT);
       bundle = {
@@ -547,8 +554,12 @@ async function bootSite({
         }
 
         const freshPack = await loadHotPackAsync(committed.preparedDir);
+        preparedDirUsed = committed.preparedDir;
         upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
-        rootMountHandler = createOverlayFsMountHandler(committed.preparedDir, upperDir, { preloadedPack: freshPack });
+        rootMountHandler = createOverlayFsMountHandler(committed.preparedDir, upperDir, {
+          preloadedPack: freshPack,
+          sharedUpper: sharedRoot,
+        });
         await php.mount(
           DOCUMENT_ROOT,
           rootMountHandler
@@ -691,6 +702,8 @@ async function bootSite({
       mounts: allMounts,
       rootHostDir,
       rootMountHandler,
+      preparedDir: preparedDirUsed,
+      upperDir,
       effectivePhp: String(effectivePhp),
       effectiveVersion,
       statusLog,
@@ -805,7 +818,7 @@ async function resolvePublisherOrThrow(targetName) {
 /**
  * Creates a unified in-process request dispatcher shared by the HTTP server and static exporter.
  */
-function createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serialized }) {
+function createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serialized, dispatchPhp = null }) {
   return async ({ url, method = 'GET', headers = {}, body = undefined }) => {
     if (adapter.serveStatic && ['GET', 'HEAD'].includes(method)) {
       const staticResult = await adapter.serveStatic({
@@ -822,6 +835,10 @@ function createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serial
           isStatic: true,
         };
       }
+    }
+
+    if (dispatchPhp) {
+      return await dispatchPhp({ url, method, headers, body });
     }
 
     const phpResponse = await serialized(() =>
@@ -861,10 +878,12 @@ export async function startPlayground({
   blueprintSource = null,
   publishStatic: publishStaticOptions = null,
   autoLogin = false,
+  workers = 1,
   verbosity = 'normal',
   quiet = false,
   log = (msg) => console.log(msg),
 } = {}) {
+  const workerCount = resolveWorkerCount(workers);
   if (autoLogin && typeof adapter?.autoLogin !== 'function') {
     throw new PlaygroundError(`${adapter?.label ?? 'This CMS'} adapter does not support --login auto-login`, {
       code: 'unsupported_operation',
@@ -926,6 +945,7 @@ export async function startPlayground({
       site,
       reset,
       allowCli: true,
+      sharedRoot: workerCount > 1,
       mountsBeforeInstall,
       mounts,
       autoMount,
@@ -953,10 +973,38 @@ export async function startPlayground({
     statusLog,
   } = booted;
 
+  let workerPool = null;
   try {
     const serialized = createRequestQueue();
+    if (workerCount > 1) {
+      workerPool = await createWorkerPool({
+        count: workerCount,
+        primaryHandler: handler,
+        adapter,
+        url: boundUrl,
+        workerConfig: {
+          phpVersion: effectivePhp,
+          extensions: adapter.phpExtensions ?? [],
+          documentRoot: DOCUMENT_ROOT,
+          url: boundUrl,
+          rootMode: booted.preparedDir && booted.upperDir ? 'overlay' : 'nodefs',
+          preparedDir: booted.preparedDir,
+          upperDir: booted.upperDir,
+          rootHostDir: booted.rootHostDir,
+          mounts: booted.mounts,
+        },
+        debugLog: booted.debugLog,
+      });
+    }
     const staticCacheDir = adapter.serveStatic ? getCacheDir(adapter.name) : null;
-    const dispatch = createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serialized });
+    const dispatch = createSiteDispatcher({
+      adapter,
+      handler,
+      bundle,
+      staticCacheDir,
+      serialized,
+      dispatchPhp: workerPool ? workerPool.dispatchPhp : null,
+    });
     let isClosing = false;
     let publishInProgress = false;
     let lastPublish = null;
@@ -1186,7 +1234,8 @@ export async function startPlayground({
         });
       }
 
-      return await serialized(async () => {
+      const runExclusive = workerPool ? workerPool.runOnPrimary : serialized;
+      return await runExclusive(async () => {
         if (isClosing) {
           throw new PlaygroundError('Playground instance is shutting down', {
             code: 'instance_closed',
@@ -1251,6 +1300,7 @@ export async function startPlayground({
       password: info.password ?? password,
       version: bundle?.version ?? effectiveVersion,
       phpVersion: effectivePhp,
+      workers: workerCount,
       mounts: booted.mounts,
       php,
       dispatch,
@@ -1261,6 +1311,9 @@ export async function startPlayground({
         if (server) {
           await closeHttpServer(server);
         }
+        if (workerPool) {
+          await workerPool.close();
+        }
         await serialized(() => {}).catch(() => {});
         try {
           php.exit();
@@ -1269,6 +1322,9 @@ export async function startPlayground({
       },
     };
   } catch (error) {
+    if (workerPool) {
+      await workerPool.close().catch(() => {});
+    }
     try {
       php.exit();
     } catch {}

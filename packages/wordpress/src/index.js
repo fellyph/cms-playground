@@ -143,13 +143,13 @@ export const wordpressAdapter = {
     const resolvedVersion = validateWpVersion(version);
     const wpZipPath = join(cacheDir, `wordpress-${resolvedVersion}.zip`);
     const sqliteZipPath = join(cacheDir, 'sqlite-database-integration.zip');
-    const fingerprint = fingerprintFiles([wpZipPath, sqliteZipPath]);
-    if (!fingerprint) {
+    const baseFingerprint = fingerprintFiles([wpZipPath, sqliteZipPath]);
+    if (!baseFingerprint) {
       return null;
     }
     return {
       version: resolvedVersion,
-      fingerprint,
+      fingerprint: `${baseFingerprint}|wp-permalinks-v1`,
       bundleMeta: { version: resolvedVersion },
     };
   },
@@ -326,6 +326,30 @@ require_once ABSPATH . 'wp-settings.php';
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         if (!is_blog_installed()) {
             wp_install('WordPress Playground', 'admin', 'admin@example.com', true, '', $cfg['password']);
+        }
+        `
+      );
+
+      // Enable pretty permalinks so /wp-json/* REST endpoints and clean post URLs work out of the box.
+      php.writeFile('/tmp/wp-permalinks.json', JSON.stringify({ url, root: documentRoot }));
+      await runPhpCode(
+        php,
+        `
+        $cfg = json_decode(file_get_contents('/tmp/wp-permalinks.json'), true);
+        unlink('/tmp/wp-permalinks.json');
+        $parts = parse_url($cfg['url']);
+        $host = $parts['host'] ?? '127.0.0.1';
+        $scheme = strtolower($parts['scheme'] ?? 'http');
+        $port = $parts['port'] ?? null;
+        $_SERVER['HTTP_HOST'] = $port !== null ? ($host . ':' . $port) : $host;
+        $_SERVER['REQUEST_URI'] = '/';
+        $_SERVER['SERVER_NAME'] = $host;
+        $_SERVER['SERVER_PORT'] = (string) ($port ?? ($scheme === 'https' ? 443 : 80));
+        require_once $cfg['root'] . '/wp-load.php';
+        global $wp_rewrite;
+        if (function_exists('get_option') && isset($wp_rewrite) && is_object($wp_rewrite) && get_option('permalink_structure') === '') {
+            $wp_rewrite->set_permalink_structure('/%postname%/');
+            $wp_rewrite->flush_rules(false);
         }
         `
       );
