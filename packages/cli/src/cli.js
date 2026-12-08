@@ -14,7 +14,13 @@ export {
 export { initAgentsFile } from './agents-init.js';
 export { formatDocsText, loadDocsCatalog, queryDocs } from './docs.js';
 export { extractPhpErrors, fetchPlaygroundPage } from './fetch.js';
-export { buildCliMap, buildCliPaths } from './map.js';
+export {
+  buildCliMap,
+  buildCliPaths,
+  findCommandHelp,
+  renderCommandHelp,
+  renderGlobalHelp,
+} from './map.js';
 export { MCP_TOOLS, createMcpServer, runMcpServer } from './mcp.js';
 export {
   CMS_BRANDS,
