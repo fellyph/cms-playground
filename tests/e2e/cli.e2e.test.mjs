@@ -1270,6 +1270,28 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
   });
 });
 
+describe('CLI E2E: offline docs catalog', () => {
+  it('includes all 5 CMS adapters in `cms-playground docs adapter-steps --json`', async () => {
+    const res = await runCliProcess(['docs', 'adapter-steps', '--json']);
+    assert.equal(res.exitCode, 0, res.stderr);
+    const payload = JSON.parse(res.stdout.trim());
+    assert.equal(payload.data.mode, 'exact');
+    assert.equal(payload.data.topic.slug, 'adapter-steps');
+    for (const heading of [
+      'Joomla (--joomla)',
+      'WordPress (--wp)',
+      'Drupal (--drupal)',
+      'TYPO3 (--typo3)',
+      'Kirby (--kirby)',
+    ]) {
+      assert.ok(
+        payload.data.topic.headings.includes(heading),
+        `Expected docs adapter-steps headings to include "${heading}"`
+      );
+    }
+  });
+});
+
 describe('CLI E2E: doctor and --dry-run', () => {
   it('runs doctor preflight checks and supports start --auto-mount --dry-run offline', async () => {
     const tmp = createTempDir('e2e-doctor-');
