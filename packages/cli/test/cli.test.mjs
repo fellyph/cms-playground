@@ -14,6 +14,7 @@ describe('@cms-playground/cli parseCliArgs', () => {
     assert.equal(parsed.cms, 'joomla');
     assert.equal(parsed.cmsVersion, null);
     assert.equal(parsed.options.port, 8790);
+    assert.equal(parsed.options.portExplicit, false);
   });
 
   it('parses start --joomla=6.2 with php and port', () => {
@@ -24,6 +25,11 @@ describe('@cms-playground/cli parseCliArgs', () => {
     assert.equal(parsed.cmsVersion, '6.2');
     assert.equal(parsed.options.php, '8.3');
     assert.equal(parsed.options.port, 9000);
+    assert.equal(parsed.options.portExplicit, true);
+
+    const zeroPort = parseCliArgs(['start', '--joomla', '--port=0']);
+    assert.equal(zeroPort.options.port, 0);
+    assert.equal(zeroPort.options.portExplicit, true);
   });
 
   it('parses start --wp and --wordpress alias', () => {

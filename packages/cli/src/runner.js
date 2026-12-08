@@ -236,6 +236,7 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
   const options = {
     php: null,
     port: 8790,
+    portExplicit: false,
     host: '127.0.0.1',
     site: null,
     reset: false,
@@ -426,6 +427,7 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           break;
         case 'port':
           options.port = Number(nextValue());
+          options.portExplicit = true;
           if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
             throw new PlaygroundError(`Invalid port: ${options.port}`, {
               code: 'invalid_port',
@@ -848,6 +850,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         version: cmsVersion,
         phpVersion: options.php,
         port: options.port,
+        autoPortFallback: !options.portExplicit,
         host: options.host,
         site: resolvedSite,
         reset: options.reset,
