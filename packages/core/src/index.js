@@ -30,6 +30,7 @@ export {
   DOCUMENT_ROOT,
   bootPhp,
   createRequestQueue,
+  extractSetCookies,
   mountDirectories,
   moveDirectoryContents,
   packZip,
@@ -37,6 +38,7 @@ export {
   phpSingleQuote,
   randomPassword,
   runPhpCode,
+  toCookieHeader,
   unpackZip,
 } from './runtime.js';
 export {

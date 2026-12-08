@@ -377,4 +377,44 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
       rmSync(workDir, { recursive: true, force: true });
     }
   });
+
+  it('serves GET /__login redirect and multi-value Set-Cookie when autoLogin is enabled', async () => {
+    const noAutoLoginAdapter = createBaseAdapter();
+    await assert.rejects(
+      () => startPlayground({ adapter: noAutoLoginAdapter, autoLogin: true, port: 0, quiet: true }),
+      (err) => err.code === 'unsupported_operation'
+    );
+
+    let capturedCreds = null;
+    const autoLoginAdapter = createBaseAdapter({
+      async autoLogin({ username, password, url }) {
+        capturedCreds = { username, password, url };
+        return {
+          status: 302,
+          location: '/administrator/',
+          cookies: ['session_a=111; Path=/', 'session_b=222; Path=/; HttpOnly'],
+        };
+      },
+    });
+
+    const instance = await startPlayground({ adapter: autoLoginAdapter, autoLogin: true, port: 0, quiet: true });
+    try {
+      assert.equal(instance.loginUrl, `${instance.url}/__login`);
+
+      const loginRes = await fetch(instance.loginUrl, { redirect: 'manual' });
+      assert.equal(loginRes.status, 302);
+      assert.equal(loginRes.headers.get('location'), '/administrator/');
+      assert.deepEqual(loginRes.headers.getSetCookie(), [
+        'session_a=111; Path=/',
+        'session_b=222; Path=/; HttpOnly',
+      ]);
+      assert.equal(capturedCreds.username, instance.username);
+      assert.equal(capturedCreds.password, instance.password);
+
+      const methodRes = await fetch(instance.loginUrl, { method: 'POST', redirect: 'manual' });
+      assert.equal(methodRes.status, 405);
+    } finally {
+      await instance.close();
+    }
+  });
 });

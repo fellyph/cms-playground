@@ -47,6 +47,8 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS,
         { name: '--port', value: '<number>', description: 'Local HTTP port (default: 8790, 0 for ephemeral)' },
         { name: '--host', value: '<address>', description: 'Bind address (default: 127.0.0.1)' },
+        { name: '--login', value: null, description: 'Enable local /__login auto-login endpoint on start' },
+        { name: '--open', value: null, description: 'Open the site or auto-login URL in your default browser' },
         ...GLOBAL_FLAGS,
       ],
     },

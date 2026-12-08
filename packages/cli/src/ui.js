@@ -417,6 +417,12 @@ export function renderStartBanner({
     );
   }
 
+  if (instance.loginUrl) {
+    lines.push(
+      `  ${palette.dim('Auto-login:')} ${palette.underline(palette.cyan(instance.loginUrl))}`
+    );
+  }
+
   if (brand.hints.length > 0) {
     lines.push('');
     for (const hint of brand.hints) {
