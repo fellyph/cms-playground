@@ -35,6 +35,7 @@ import {
   runPhpCode,
   unpackZip,
 } from './runtime.js';
+import { createWorkerPool, resolveWorkerCount } from './worker-pool.js';
 
 let staticModulePromise = null;
 function loadStaticModule() {
@@ -227,6 +228,7 @@ async function bootSite({
   reset = false,
   stageDir = null,
   allowCli = false,
+  sharedRoot = false,
   mountsBeforeInstall = [],
   mounts = [],
   autoMount = null,
@@ -339,6 +341,7 @@ async function bootSite({
   const siteLock = absSite ? acquireSiteLock(absSite, adapter.name) : null;
   let php = null;
   let upperDir = null;
+  let preparedDirUsed = null;
   let stagingDir = null;
   let ephemeralRootDir = null;
   let rootHostDir = absSite ?? stageDir ?? null;
@@ -406,7 +409,7 @@ async function bootSite({
     let info = {};
 
     const ensureEphemeralRootMounted = async () => {
-      if (!absSite && !stageDir && allowCli && adapter.cliEntrypoint) {
+      if (!absSite && !stageDir && (sharedRoot || (allowCli && adapter.cliEntrypoint))) {
         ephemeralRootDir = mkdtempSync(join(tmpdir(), `cms-pg-site-${adapter.name}-`));
         rootHostDir = ephemeralRootDir;
         await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(ephemeralRootDir));
@@ -415,8 +418,12 @@ async function bootSite({
 
     if (preparedHit) {
       debugLog(`Mounting prepared ${adapter.label} ${preparedHit.meta.version} via CoW overlay...`);
+      preparedDirUsed = preparedHit.preparedDir;
       upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
-      rootMountHandler = createOverlayFsMountHandler(preparedHit.preparedDir, upperDir, { preloadedPack });
+      rootMountHandler = createOverlayFsMountHandler(preparedHit.preparedDir, upperDir, {
+        preloadedPack,
+        sharedUpper: sharedRoot,
+      });
       await php.mount(DOCUMENT_ROOT, rootMountHandler);
       php.chdir(DOCUMENT_ROOT);
       bundle = {
@@ -547,8 +554,12 @@ async function bootSite({
         }
 
         const freshPack = await loadHotPackAsync(committed.preparedDir);
+        preparedDirUsed = committed.preparedDir;
         upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
-        rootMountHandler = createOverlayFsMountHandler(committed.preparedDir, upperDir, { preloadedPack: freshPack });
+        rootMountHandler = createOverlayFsMountHandler(committed.preparedDir, upperDir, {
+          preloadedPack: freshPack,
+          sharedUpper: sharedRoot,
+        });
         await php.mount(
           DOCUMENT_ROOT,
           rootMountHandler
@@ -691,6 +702,8 @@ async function bootSite({
       mounts: allMounts,
       rootHostDir,
       rootMountHandler,
+      preparedDir: preparedDirUsed,
+      upperDir,
       effectivePhp: String(effectivePhp),
       effectiveVersion,
       statusLog,
@@ -713,6 +726,78 @@ function closeHttpServer(server) {
   });
 }
 
+function listenOnce(server, listenPort, host) {
+  return new Promise((resolveListen, rejectListen) => {
+    const onError = (err) => {
+      server.off('listening', onListening);
+      rejectListen(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolveListen();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(listenPort, host);
+  });
+}
+
+async function listenWithFallback(server, { port, host, autoPortFallback, adapter, quiet, log }) {
+  try {
+    await listenOnce(server, port, host);
+    return server.address()?.port ?? port;
+  } catch (error) {
+    if (error?.code !== 'EADDRINUSE' || !autoPortFallback || port === 0) {
+      if (error?.code === 'EADDRINUSE') {
+        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+        throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
+          code: 'port_in_use',
+          exitCode: EXIT_CODES.CONFLICT,
+          retryable: false,
+          recovery: `cms-playground start ${cmsFlag} --port=0`,
+          suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
+    const candidates = [];
+    const maxCandidate = Math.min(port + 20, 65535);
+    for (let nextPort = port + 1; nextPort <= maxCandidate; nextPort++) {
+      candidates.push(nextPort);
+    }
+    candidates.push(0);
+
+    for (const candidate of candidates) {
+      try {
+        await listenOnce(server, candidate, host);
+        const boundPort = server.address()?.port ?? candidate;
+        if (!quiet) {
+          log(`Port ${port} is in use; using port ${boundPort} instead.`);
+        }
+        return boundPort;
+      } catch (retryError) {
+        if (retryError?.code === 'EADDRINUSE' && candidate !== 0) {
+          continue;
+        }
+        if (retryError?.code === 'EADDRINUSE') {
+          const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+          throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
+            code: 'port_in_use',
+            exitCode: EXIT_CODES.CONFLICT,
+            retryable: false,
+            recovery: `cms-playground start ${cmsFlag} --port=0`,
+            suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
+            cause: retryError,
+          });
+        }
+        throw retryError;
+      }
+    }
+  }
+}
+
 async function resolvePublisherOrThrow(targetName) {
   const { getPublisher, listPublishers } = await loadStaticModule();
   const name = targetName ?? 'local';
@@ -733,7 +818,7 @@ async function resolvePublisherOrThrow(targetName) {
 /**
  * Creates a unified in-process request dispatcher shared by the HTTP server and static exporter.
  */
-function createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serialized }) {
+function createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serialized, dispatchPhp = null }) {
   return async ({ url, method = 'GET', headers = {}, body = undefined }) => {
     if (adapter.serveStatic && ['GET', 'HEAD'].includes(method)) {
       const staticResult = await adapter.serveStatic({
@@ -750,6 +835,10 @@ function createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serial
           isStatic: true,
         };
       }
+    }
+
+    if (dispatchPhp) {
+      return await dispatchPhp({ url, method, headers, body });
     }
 
     const phpResponse = await serialized(() =>
@@ -778,6 +867,7 @@ export async function startPlayground({
   version = null,
   phpVersion = null,
   port = 8790,
+  autoPortFallback = false,
   host = '127.0.0.1',
   listen = true,
   site = null,
@@ -787,10 +877,20 @@ export async function startPlayground({
   autoMount = null,
   blueprintSource = null,
   publishStatic: publishStaticOptions = null,
+  autoLogin = false,
+  workers = 1,
   verbosity = 'normal',
   quiet = false,
   log = (msg) => console.log(msg),
 } = {}) {
+  const workerCount = resolveWorkerCount(workers);
+  if (autoLogin && typeof adapter?.autoLogin !== 'function') {
+    throw new PlaygroundError(`${adapter?.label ?? 'This CMS'} adapter does not support --login auto-login`, {
+      code: 'unsupported_operation',
+      exitCode: EXIT_CODES.VALIDATION,
+      suggestions: ['Start without --login and sign in manually with the printed Admin URL and credentials.'],
+    });
+  }
   const publishConfig = publishStaticOptions
     ? {
         outputDir: typeof publishStaticOptions === 'string'
@@ -810,6 +910,7 @@ export async function startPlayground({
 
   let handleRequest = null;
   let server = null;
+  let boundPort = port || 8790;
 
   if (listen) {
     server = http.createServer((request, response) => {
@@ -822,31 +923,16 @@ export async function startPlayground({
       return handleRequest(request, response);
     });
 
-    try {
-      await new Promise((resolveListen, rejectListen) => {
-        server.once('error', rejectListen);
-        server.listen(port, host, () => {
-          server.off('error', rejectListen);
-          resolveListen();
-        });
-      });
-    } catch (error) {
-      if (error?.code === 'EADDRINUSE') {
-        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
-        throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
-          code: 'port_in_use',
-          exitCode: EXIT_CODES.CONFLICT,
-          retryable: false,
-          recovery: `cms-playground start ${cmsFlag} --port=0`,
-          suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
-          cause: error,
-        });
-      }
-      throw error;
-    }
+    boundPort = await listenWithFallback(server, {
+      port,
+      host,
+      autoPortFallback,
+      adapter,
+      quiet: quiet || verbosity === 'quiet',
+      log,
+    });
   }
 
-  const boundPort = server ? (server.address()?.port ?? port) : (port || 8790);
   const boundUrl = `http://${host}:${boundPort}`;
 
   let booted;
@@ -859,6 +945,7 @@ export async function startPlayground({
       site,
       reset,
       allowCli: true,
+      sharedRoot: workerCount > 1,
       mountsBeforeInstall,
       mounts,
       autoMount,
@@ -886,10 +973,38 @@ export async function startPlayground({
     statusLog,
   } = booted;
 
+  let workerPool = null;
   try {
     const serialized = createRequestQueue();
+    if (workerCount > 1) {
+      workerPool = await createWorkerPool({
+        count: workerCount,
+        primaryHandler: handler,
+        adapter,
+        url: boundUrl,
+        workerConfig: {
+          phpVersion: effectivePhp,
+          extensions: adapter.phpExtensions ?? [],
+          documentRoot: DOCUMENT_ROOT,
+          url: boundUrl,
+          rootMode: booted.preparedDir && booted.upperDir ? 'overlay' : 'nodefs',
+          preparedDir: booted.preparedDir,
+          upperDir: booted.upperDir,
+          rootHostDir: booted.rootHostDir,
+          mounts: booted.mounts,
+        },
+        debugLog: booted.debugLog,
+      });
+    }
     const staticCacheDir = adapter.serveStatic ? getCacheDir(adapter.name) : null;
-    const dispatch = createSiteDispatcher({ adapter, handler, bundle, staticCacheDir, serialized });
+    const dispatch = createSiteDispatcher({
+      adapter,
+      handler,
+      bundle,
+      staticCacheDir,
+      serialized,
+      dispatchPhp: workerPool ? workerPool.dispatchPhp : null,
+    });
     let isClosing = false;
     let publishInProgress = false;
     let lastPublish = null;
@@ -978,9 +1093,52 @@ export async function startPlayground({
       const started = performance.now();
 
       try {
+        const parsedUrl = new URL(request.url, boundUrl);
+
+        if (autoLogin && (parsedUrl.pathname === '/__login' || parsedUrl.pathname === '/__login/')) {
+          if (request.method !== 'GET' && request.method !== 'HEAD') {
+            response.statusCode = 405;
+            response.setHeader('allow', 'GET, HEAD');
+            response.end('Method Not Allowed');
+            return;
+          }
+
+          const effectiveUsername = info.username ?? 'admin';
+          const effectivePassword = info.password ?? password;
+          if (!effectivePassword || effectivePassword === '(unchanged)') {
+            response.statusCode = 400;
+            response.setHeader('content-type', 'text/plain; charset=utf-8');
+            response.end('Auto-login is unavailable for unmanaged --site directories without generated credentials.\n');
+            return;
+          }
+
+          const loginRes = await adapter.autoLogin({
+            dispatch,
+            url: boundUrl,
+            username: effectiveUsername,
+            password: effectivePassword,
+            php,
+            documentRoot: DOCUMENT_ROOT,
+          });
+
+          if (loginRes?.cookies?.length) {
+            response.setHeader('set-cookie', loginRes.cookies);
+          }
+          if (loginRes?.location) {
+            response.setHeader('location', loginRes.location);
+          }
+          for (const [k, v] of Object.entries(loginRes?.headers ?? {})) {
+            response.setHeader(k, v);
+          }
+
+          response.statusCode = loginRes?.status ?? 302;
+          response.end(request.method === 'HEAD' ? undefined : (loginRes?.body ?? ''));
+          statusLog(`${request.method} /__login ${response.statusCode} ${Math.round(performance.now() - started)} ms`);
+          return;
+        }
+
         // Control endpoint for on-demand static publishing when --publish-static is active.
         if (publishConfig) {
-          const parsedUrl = new URL(request.url, boundUrl);
           if (parsedUrl.pathname === '/__publish' || parsedUrl.pathname === '/__publish/') {
             if (request.method === 'GET') {
               const payload = JSON.stringify({
@@ -1076,7 +1234,8 @@ export async function startPlayground({
         });
       }
 
-      return await serialized(async () => {
+      const runExclusive = workerPool ? workerPool.runOnPrimary : serialized;
+      return await runExclusive(async () => {
         if (isClosing) {
           throw new PlaygroundError('Playground instance is shutting down', {
             code: 'instance_closed',
@@ -1134,12 +1293,14 @@ export async function startPlayground({
       port: boundPort,
       adminUrl: `${boundUrl}${adapter.adminPath ?? '/'}`,
       landingUrl: `${boundUrl}${landingPage}`,
+      loginUrl: autoLogin ? `${boundUrl}/__login` : null,
       publishUrl: publishConfig ? `${boundUrl}/__publish` : null,
       publishOutputDir: publishConfig ? resolve(publishConfig.outputDir) : null,
       username: info.username ?? 'admin',
       password: info.password ?? password,
       version: bundle?.version ?? effectiveVersion,
       phpVersion: effectivePhp,
+      workers: workerCount,
       mounts: booted.mounts,
       php,
       dispatch,
@@ -1150,6 +1311,9 @@ export async function startPlayground({
         if (server) {
           await closeHttpServer(server);
         }
+        if (workerPool) {
+          await workerPool.close();
+        }
         await serialized(() => {}).catch(() => {});
         try {
           php.exit();
@@ -1158,6 +1322,9 @@ export async function startPlayground({
       },
     };
   } catch (error) {
+    if (workerPool) {
+      await workerPool.close().catch(() => {});
+    }
     try {
       php.exit();
     } catch {}

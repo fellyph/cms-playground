@@ -1,0 +1,215 @@
+name: 'CMS Playground'
+description: 'Boot Joomla, WordPress, Drupal, TYPO3, or Kirby in WebAssembly (@php-wasm/node) for CI testing'
+author: 'fellyph'
+
+branding:
+  icon: 'terminal'
+  color: 'blue'
+
+inputs:
+  cms:
+    description: 'CMS adapter name or alias (joomla, wp, wordpress, drupal, typo3, kirby)'
+    required: true
+  version:
+    description: 'CMS version to run (defaults to adapter latest)'
+    required: false
+    default: ''
+  php:
+    description: 'PHP version to run (e.g. 8.3, 8.4, 8.5)'
+    required: false
+    default: ''
+  blueprint:
+    description: 'Blueprint JSON file path or URL'
+    required: false
+    default: ''
+  auto-mount:
+    description: 'Set to true to auto-mount the repository root, or provide a directory path'
+    required: false
+    default: ''
+  mount:
+    description: 'Newline-separated <host>:<vfs> mounts applied after CMS configure'
+    required: false
+    default: ''
+  mount-before-install:
+    description: 'Newline-separated <host>:<vfs> mounts applied before CMS configure'
+    required: false
+    default: ''
+  site:
+    description: 'Existing local site directory to mount instead of unpacking a fresh bundle'
+    required: false
+    default: ''
+  output:
+    description: 'Output path (.zip for build-snapshot or directory for publish-static)'
+    required: false
+    default: ''
+  mode:
+    description: 'CLI mode to run: start, run-blueprint, build-snapshot, or publish-static'
+    required: false
+    default: 'start'
+  port:
+    description: 'HTTP port for start mode (default 0 for an ephemeral free port)'
+    required: false
+    default: '0'
+  node-version:
+    description: 'Node.js version to install when running the CLI'
+    required: false
+    default: '24'
+  cache:
+    description: 'Cache ~/.cache/cms-playground/<cms> across workflow runs'
+    required: false
+    default: 'true'
+  cli-path:
+    description: 'Optional path to a local cms-playground CLI entrypoint instead of npx'
+    required: false
+    default: ''
+
+outputs:
+  url:
+    description: 'HTTP URL of the running Playground site (start mode)'
+    value: ${{ steps.run.outputs.url }}
+  admin-url:
+    description: 'Admin URL of the running Playground site (start mode)'
+    value: ${{ steps.run.outputs.admin-url }}
+  username:
+    description: 'Admin username (start mode)'
+    value: ${{ steps.run.outputs.username }}
+  password:
+    description: 'Admin password (start mode)'
+    value: ${{ steps.run.outputs.password }}
+  pid:
+    description: 'Background server PID when running in start mode'
+    value: ${{ steps.run.outputs.pid }}
+  json:
+    description: 'Raw JSON receipt payload emitted by @cms-playground/cli'
+    value: ${{ steps.run.outputs.json }}
+
+runs:
+  using: 'composite'
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - if: ${{ inputs.cache == 'true' }}
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/cms-playground/${{ inputs.cms }}
+        key: ${{ runner.os }}-cms-playground-${{ inputs.cms }}-${{ inputs.version || 'default' }}
+
+    - id: run
+      shell: bash
+      env:
+        INPUT_CMS: ${{ inputs.cms }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_PHP: ${{ inputs.php }}
+        INPUT_BLUEPRINT: ${{ inputs.blueprint }}
+        INPUT_AUTO_MOUNT: ${{ inputs.auto-mount }}
+        INPUT_MOUNT: ${{ inputs.mount }}
+        INPUT_MOUNT_BEFORE_INSTALL: ${{ inputs.mount-before-install }}
+        INPUT_SITE: ${{ inputs.site }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_PORT: ${{ inputs.port }}
+        INPUT_CLI_PATH: ${{ inputs.cli-path }}
+      run: |
+        set -euo pipefail
+
+        case "${INPUT_MODE}" in
+          start|run-blueprint|build-snapshot|publish-static) ;;
+          *)
+            echo "::error::Unsupported mode '${INPUT_MODE}'. Expected start, run-blueprint, build-snapshot, or publish-static."
+            exit 2
+            ;;
+        esac
+
+        if [ -n "${INPUT_CLI_PATH}" ]; then
+          CMD=(node "${INPUT_CLI_PATH}")
+        else
+          CMD=(npx --yes @cms-playground/cli)
+        fi
+
+        ARGS=("${INPUT_MODE}")
+        if [ -n "${INPUT_VERSION}" ]; then
+          ARGS+=("--${INPUT_CMS}=${INPUT_VERSION}")
+        else
+          ARGS+=("--${INPUT_CMS}")
+        fi
+
+        [ -n "${INPUT_PHP}" ] && ARGS+=("--php=${INPUT_PHP}")
+        [ -n "${INPUT_BLUEPRINT}" ] && ARGS+=("--blueprint=${INPUT_BLUEPRINT}")
+        [ -n "${INPUT_SITE}" ] && ARGS+=("--site=${INPUT_SITE}")
+        [ -n "${INPUT_OUTPUT}" ] && ARGS+=("--output=${INPUT_OUTPUT}")
+
+        if [ "${INPUT_MODE}" = "start" ] && [ -n "${INPUT_PORT}" ]; then
+          ARGS+=("--port=${INPUT_PORT}")
+        fi
+
+        if [ "${INPUT_AUTO_MOUNT}" = "true" ]; then
+          ARGS+=("--auto-mount")
+        elif [ -n "${INPUT_AUTO_MOUNT}" ] && [ "${INPUT_AUTO_MOUNT}" != "false" ]; then
+          ARGS+=("--auto-mount=${INPUT_AUTO_MOUNT}")
+        fi
+
+        while IFS= read -r spec; do
+          [ -n "${spec}" ] && ARGS+=("--mount=${spec}")
+        done <<< "${INPUT_MOUNT}"
+
+        while IFS= read -r spec; do
+          [ -n "${spec}" ] && ARGS+=("--mount-before-install=${spec}")
+        done <<< "${INPUT_MOUNT_BEFORE_INSTALL}"
+
+        ARGS+=("--json")
+
+        if [ "${INPUT_MODE}" != "start" ]; then
+          JSON_OUT="$("${CMD[@]}" "${ARGS[@]}")"
+          echo "json=${JSON_OUT}" >> "${GITHUB_OUTPUT}"
+          node -e "
+            const fs = require('node:fs');
+            const parsed = JSON.parse(process.argv[1]).data || {};
+            if (parsed.url) fs.appendFileSync(process.env.GITHUB_OUTPUT, 'url=' + parsed.url + '\n');
+          " "${JSON_OUT}"
+          exit 0
+        fi
+
+        WORK_TMP="$(mktemp -d)"
+        STDOUT_FILE="${WORK_TMP}/ready.jsonl"
+        STDERR_FILE="${WORK_TMP}/stderr.log"
+
+        "${CMD[@]}" "${ARGS[@]}" > "${STDOUT_FILE}" 2> "${STDERR_FILE}" &
+        BG_PID=$!
+
+        RECEIPT=""
+        for _ in $(seq 1 240); do
+          if ! kill -0 "${BG_PID}" 2>/dev/null; then
+            echo "::error::cms-playground exited before becoming ready."
+            cat "${STDERR_FILE}" >&2 || true
+            exit 1
+          fi
+          if [ -s "${STDOUT_FILE}" ]; then
+            LINE="$(head -n 1 "${STDOUT_FILE}")"
+            if echo "${LINE}" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0,'utf8')); process.exit(d?.data?.url ? 0 : 1);" 2>/dev/null; then
+              RECEIPT="${LINE}"
+              break
+            fi
+          fi
+          sleep 0.5
+        done
+
+        if [ -z "${RECEIPT}" ]; then
+          echo "::error::Timed out waiting for cms-playground ready receipt."
+          cat "${STDERR_FILE}" >&2 || true
+          kill "${BG_PID}" 2>/dev/null || true
+          exit 1
+        fi
+
+        echo "json=${RECEIPT}" >> "${GITHUB_OUTPUT}"
+        node -e "
+          const fs = require('node:fs');
+          const d = JSON.parse(process.argv[1]).data;
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, 'url=' + d.url + '\n');
+          fs.appendFileSync(out, 'admin-url=' + d.adminUrl + '\n');
+          fs.appendFileSync(out, 'username=' + d.username + '\n');
+          fs.appendFileSync(out, 'password=' + d.password + '\n');
+          fs.appendFileSync(out, 'pid=' + process.argv[2] + '\n');
+        " "${RECEIPT}" "${BG_PID}"

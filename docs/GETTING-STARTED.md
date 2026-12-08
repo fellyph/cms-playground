@@ -40,12 +40,14 @@ npx @cms-playground/cli list
 ```bash
 npx @cms-playground/cli start --joomla
 npx @cms-playground/cli start --joomla=5.4 --php=8.3 --port=8790
+npx @cms-playground/cli start --joomla --login --open
 ```
 
 When startup finishes, the CLI prints:
 - **Site URL** (e.g. `http://127.0.0.1:8790/`)
 - **Admin URL** (`http://127.0.0.1:8790/administrator/`)
 - **Generated Super User credentials** (`admin` / `<random password>`)
+- **Auto-login URL** (`http://127.0.0.1:8790/__login`, when `--login` is passed; `--open` launches it in your default browser outside CI/agent mode)
 
 ### Start a disposable WordPress site
 
@@ -129,6 +131,8 @@ npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --ve
 ```
 
 See [Blueprints](BLUEPRINTS.md) for all supported steps and examples.
+
+For CI workflows, see [GitHub Action (`action.yml`)](GITHUB-ACTION.md).
 
 ### Build a portable `.zip` snapshot
 

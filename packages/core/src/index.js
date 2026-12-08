@@ -37,6 +37,7 @@ export {
   DOCUMENT_ROOT,
   bootPhp,
   createRequestQueue,
+  extractSetCookies,
   mountDirectories,
   moveDirectoryContents,
   packZip,
@@ -44,6 +45,7 @@ export {
   phpSingleQuote,
   randomPassword,
   runPhpCode,
+  toCookieHeader,
   unpackZip,
 } from './runtime.js';
 export {
@@ -53,6 +55,7 @@ export {
   runCmsCli,
   startPlayground,
 } from './server.js';
+export { createWorkerPool, resolveWorkerCount } from './worker-pool.js';
 export {
   MANIFEST_FILENAME,
   buildManifest,

@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { EXIT_CODES, PlaygroundError } from '@cms-playground/core';
-import { HELP_TEXT, isAgentMode, parseCliArgs, run, wantsJsonOutput } from '../src/cli.js';
+import { EXIT_CODES, PlaygroundError, getAdapter } from '@cms-playground/core';
+import { HELP_TEXT, isAgentMode, openInBrowser, parseCliArgs, resolveOpenCommand, run, wantsJsonOutput } from '../src/cli.js';
 
 describe('@cms-playground/cli parseCliArgs', () => {
   it('parses start --joomla with defaults', () => {
@@ -14,16 +14,28 @@ describe('@cms-playground/cli parseCliArgs', () => {
     assert.equal(parsed.cms, 'joomla');
     assert.equal(parsed.cmsVersion, null);
     assert.equal(parsed.options.port, 8790);
+    assert.equal(parsed.options.portExplicit, false);
   });
 
   it('parses start --joomla=6.2 with php and port', () => {
-    const parsed = parseCliArgs(['start', '--joomla=6.2', '--php=8.3', '--port=9000']);
+    const parsed = parseCliArgs(['start', '--joomla=6.2', '--php=8.3', '--port=9000', '--ready-file=./nested/ready.json']);
 
     assert.equal(parsed.command, 'start');
     assert.equal(parsed.cms, 'joomla');
     assert.equal(parsed.cmsVersion, '6.2');
     assert.equal(parsed.options.php, '8.3');
     assert.equal(parsed.options.port, 9000);
+    assert.equal(parsed.options.portExplicit, true);
+    assert.equal(parsed.options.readyFile, './nested/ready.json');
+
+    const zeroPort = parseCliArgs(['start', '--joomla', '--port=0']);
+    assert.equal(zeroPort.options.port, 0);
+    assert.equal(zeroPort.options.portExplicit, true);
+
+    assert.throws(
+      () => parseCliArgs(['start', '--joomla', '--ready-file=']),
+      (err) => err instanceof PlaygroundError && err.code === 'missing_option' && err.exitCode === EXIT_CODES.VALIDATION
+    );
   });
 
   it('parses start --wp and --wordpress alias', () => {
@@ -197,6 +209,25 @@ describe('@cms-playground/cli run() command dispatch', () => {
       assert.equal(result, 0);
       assert.equal(output, HELP_TEXT);
     }
+  });
+
+  it('prints focused per-command help for `<command> --help` and `<command> --help --json`', async () => {
+    const startHelp = await captureLogs(() => run(['start', '--help'], { env: {} }));
+    assert.equal(startHelp.result, 0);
+    assert.match(startHelp.output, /cms-playground start/);
+    assert.match(startHelp.output, /--port=/);
+    assert.match(startHelp.output, /--help/);
+    assert.equal(startHelp.output.includes('setup agent'), false);
+    assert.equal(startHelp.output.includes('cache path'), false);
+
+    const jsonHelp = await captureLogs(() => run(['fetch', '--help', '--json'], { env: {} }));
+    assert.equal(jsonHelp.result, 0);
+    const parsed = JSON.parse(jsonHelp.output);
+    assert.equal(parsed.data.command, 'fetch');
+    assert.match(parsed.data.usage, /cms-playground fetch/);
+    assert.ok(Array.isArray(parsed.data.flags));
+    assert.ok(parsed.data.flags.some((f) => f.name === '--verify-status'));
+    assert.equal(typeof parsed.data.help, 'string');
   });
 
   it('lists registered CMS adapters for list command', async () => {
@@ -408,6 +439,133 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
     }
   });
 
+  it('parses --login/--open, suppresses browser open in CI/agent mode, and implements adapter.autoLogin across all 5 CMSs', async () => {
+    const parsed = parseCliArgs(['start', '--wp', '--login', '--open']);
+    assert.equal(parsed.options.login, true);
+    assert.equal(parsed.options.open, true);
+
+    assert.deepEqual(resolveOpenCommand('http://127.0.0.1:8790', 'darwin'), { command: 'open', args: ['http://127.0.0.1:8790'] });
+    assert.deepEqual(resolveOpenCommand('http://127.0.0.1:8790', 'linux'), { command: 'xdg-open', args: ['http://127.0.0.1:8790'] });
+    assert.deepEqual(resolveOpenCommand('http://127.0.0.1:8790', 'win32'), { command: 'cmd', args: ['/c', 'start', '', 'http://127.0.0.1:8790'] });
+
+    let spawned = [];
+    const mockSpawn = (command, args) => {
+      spawned.push({ command, args });
+      return { unref() {} };
+    };
+
+    assert.deepEqual(openInBrowser('http://127.0.0.1:8790', { env: { CI: '1' }, spawnImpl: mockSpawn }), {
+      opened: false,
+      reason: 'agent_mode',
+    });
+    assert.deepEqual(openInBrowser('http://127.0.0.1:8790', { env: { CMS_PLAYGROUND_AGENT: '1' }, spawnImpl: mockSpawn }), {
+      opened: false,
+      reason: 'agent_mode',
+    });
+    assert.deepEqual(openInBrowser('http://127.0.0.1:8790', { env: {}, json: true, spawnImpl: mockSpawn }), {
+      opened: false,
+      reason: 'agent_mode',
+    });
+    assert.equal(spawned.length, 0);
+
+    const interactive = openInBrowser('http://127.0.0.1:8790/__login', {
+      env: {},
+      platform: 'darwin',
+      spawnImpl: mockSpawn,
+    });
+    assert.equal(interactive.opened, true);
+    assert.deepEqual(spawned[0], { command: 'open', args: ['http://127.0.0.1:8790/__login'] });
+
+    // Verify all 5 CMS adapters extract CSRF/form tokens and cookies on autoLogin.
+    const joomlaRes = await getAdapter('joomla').autoLogin({
+      url: 'http://127.0.0.1:8790',
+      username: 'admin',
+      password: 'pw',
+      dispatch: async ({ method }) => {
+        if (method === 'GET') {
+          return {
+            status: 200,
+            headers: { 'set-cookie': ['j_sid=abc; Path=/'] },
+            body: Buffer.from('<input type="hidden" name="0123456789abcdef0123456789abcdef" value="1">'),
+          };
+        }
+        return { status: 303, headers: { location: '/administrator/index.php', 'set-cookie': ['j_auth=xyz; Path=/'] }, body: Buffer.from('') };
+      },
+    });
+    assert.equal(joomlaRes.status, 302);
+    assert.deepEqual(joomlaRes.cookies, ['j_sid=abc; Path=/', 'j_auth=xyz; Path=/']);
+
+    const wpRes = await getAdapter('wp').autoLogin({
+      url: 'http://127.0.0.1:8790',
+      username: 'admin',
+      password: 'pw',
+      dispatch: async () => ({
+        status: 302,
+        headers: { location: '/wp-admin/', 'set-cookie': ['wordpress_logged_in=tok; Path=/'] },
+        body: Buffer.from(''),
+      }),
+    });
+    assert.equal(wpRes.location, '/wp-admin/');
+    assert.deepEqual(wpRes.cookies, ['wordpress_logged_in=tok; Path=/']);
+
+    const drupalRes = await getAdapter('drupal').autoLogin({
+      url: 'http://127.0.0.1:8790',
+      username: 'admin',
+      password: 'pw',
+      dispatch: async ({ method, body }) => {
+        if (method === 'GET') {
+          return {
+            status: 200,
+            headers: {},
+            body: Buffer.from('<input type="hidden" name="form_build_id" value="form-123">'),
+          };
+        }
+        assert.match(Buffer.from(body).toString('utf8'), /form_build_id=form-123/);
+        return { status: 303, headers: { 'set-cookie': ['SSESS1=ok; Path=/'] }, body: Buffer.from('') };
+      },
+    });
+    assert.equal(drupalRes.location, '/admin/content');
+    assert.deepEqual(drupalRes.cookies, ['SSESS1=ok; Path=/']);
+
+    const typo3Res = await getAdapter('typo3').autoLogin({
+      url: 'http://127.0.0.1:8790',
+      username: 'admin',
+      password: 'pw',
+      dispatch: async ({ method, body }) => {
+        if (method === 'GET') {
+          return {
+            status: 200,
+            headers: {},
+            body: Buffer.from('<input type="hidden" name="__RequestToken" value="req-tok-1">'),
+          };
+        }
+        assert.match(Buffer.from(body).toString('utf8'), /__RequestToken=req-tok-1/);
+        return { status: 303, headers: { 'set-cookie': ['be_typo_user=1; Path=/'] }, body: Buffer.from('') };
+      },
+    });
+    assert.equal(typo3Res.location, '/typo3');
+    assert.deepEqual(typo3Res.cookies, ['be_typo_user=1; Path=/']);
+
+    const kirbyRes = await getAdapter('kirby').autoLogin({
+      url: 'http://127.0.0.1:8790',
+      username: 'admin@example.com',
+      password: 'pw',
+      dispatch: async ({ method, headers }) => {
+        if (method === 'GET') {
+          return {
+            status: 200,
+            headers: { 'set-cookie': ['kirby_session=s1; Path=/'] },
+            body: Buffer.from('{"csrf":"k-csrf-9"}'),
+          };
+        }
+        assert.equal(headers['x-csrf'], 'k-csrf-9');
+        return { status: 200, headers: { 'set-cookie': ['kirby_auth=s2; Path=/'] }, body: Buffer.from('{"status":"ok"}') };
+      },
+    });
+    assert.equal(kirbyRes.location, '/panel');
+    assert.deepEqual(kirbyRes.cookies, ['kirby_session=s1; Path=/', 'kirby_auth=s2; Path=/']);
+  });
+
   it('validates run-blueprint --dry-run offline without booting PHP-WASM', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-bp-dry-'));
     try {
@@ -451,5 +609,19 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  it('parses --workers=<n|auto> and rejects invalid worker counts', () => {
+    assert.equal(parseCliArgs(['start', '--wp']).options.workers, 1);
+    assert.equal(parseCliArgs(['start', '--wp', '--workers=4']).options.workers, 4);
+    assert.equal(parseCliArgs(['start', '--wp', '--workers', 'auto']).options.workers, 'auto');
+    assert.throws(
+      () => parseCliArgs(['start', '--wp', '--workers=0']),
+      (err) => err instanceof PlaygroundError && err.code === 'invalid_option'
+    );
+    assert.throws(
+      () => parseCliArgs(['start', '--wp', '--workers=abc']),
+      (err) => err instanceof PlaygroundError && err.code === 'invalid_option'
+    );
   });
 });

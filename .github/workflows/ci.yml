@@ -126,3 +126,64 @@ jobs:
 
       - run: npm ci
       - run: npm run test:e2e:${{ matrix.cms }}
+
+  action-self-test:
+    name: GitHub Action Self-Test
+    needs: [unit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare offline mock site and blueprint
+        shell: bash
+        run: |
+          npm ci
+          mkdir -p /tmp/action-site
+          cat > /tmp/action-site/wp-config.php << 'EOF'
+          <?php
+          define('WP_DEBUG', false);
+          EOF
+          cat > /tmp/action-site/index.php << 'EOF'
+          <?php
+          header('Content-Type: text/plain');
+          echo file_exists(__DIR__ . '/bp-marker.txt') ? file_get_contents(__DIR__ . '/bp-marker.txt') : 'ok';
+          EOF
+          cat > /tmp/action-bp.json << 'EOF'
+          {
+            "steps": [
+              { "step": "writeFile", "path": "bp-marker.txt", "data": "action-ok" }
+            ]
+          }
+          EOF
+
+      - name: Run Blueprint via composite action
+        uses: ./
+        with:
+          cms: wp
+          mode: run-blueprint
+          site: /tmp/action-site
+          blueprint: /tmp/action-bp.json
+          cache: 'false'
+          cli-path: ./packages/cli/bin/cms-playground.mjs
+
+      - name: Start server via composite action
+        id: pg
+        uses: ./
+        with:
+          cms: wp
+          mode: start
+          site: /tmp/action-site
+          port: '0'
+          cache: 'false'
+          cli-path: ./packages/cli/bin/cms-playground.mjs
+
+      - name: Verify live HTTP response and stop server
+        shell: bash
+        run: |
+          BODY="$(curl -sf "${{ steps.pg.outputs.url }}/")"
+          echo "Response: ${BODY}"
+          test "${BODY}" = "action-ok"
+          kill "${{ steps.pg.outputs.pid }}"
+

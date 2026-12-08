@@ -9,11 +9,12 @@
 //   cms-playground setup agent    [--agent <id>] [--project] [--yes] [--skip-mcp] [--dry-run]
 //   cms-playground list
 
-import { existsSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { getAdapter, listAdapters, registerAdapter } from '@cms-playground/core/adapter';
 import { EXIT_CODES, PlaygroundError } from '@cms-playground/core/errors';
 import { parseMountSpec } from '@cms-playground/core/runtime';
+import { buildCliMap, findCommandHelp, renderCommandHelp, renderGlobalHelp } from './map.js';
 import { loadProjectConfig } from './project-config.js';
 import { createUi } from './ui.js';
 
@@ -67,96 +68,7 @@ export async function ensureAllBuiltinAdapters() {
 
 const VERBOSITY_LEVELS = ['quiet', 'normal', 'debug'];
 
-export const HELP_TEXT = `
-@cms-playground/cli — Run PHP CMSs locally in WebAssembly with zero setup
-
-Usage:
-  cms-playground start          --joomla[=<version>] [options]
-  cms-playground start          --wp[=<version>]     [options]
-  cms-playground start          --drupal[=<version>] [options]
-  cms-playground start          --typo3[=<version>]  [options]
-  cms-playground start          --kirby[=<version>]  [options]
-  cms-playground run-blueprint  --joomla --blueprint=<file|url> [options]
-  cms-playground build-snapshot --joomla --output=./snapshot.zip [options]
-  cms-playground publish-static --joomla [--output=./dist] [--base-url=<url>] [options]
-  cms-playground cli            --joomla [options] -- <cms-cli-args...>
-  cms-playground fetch          [path] --joomla [options]
-  cms-playground setup agent    [--agent <id>] [--project] [--yes] [--skip-mcp] [--dry-run]
-  cms-playground agents init    [--cwd=<path>] [--dry-run] [--json]
-  cms-playground cache          <path|ls|clear> [--joomla|--wp|...] [--json]
-  cms-playground mcp            [--cwd=<path>]
-  cms-playground doctor         [--<cms>] [--port=<number>] [--cwd=<path>] [--json]
-  cms-playground docs           [query...] [--all] [--json]
-  cms-playground list
-  cms-playground map            [--json | --paths]
-
-Commands:
-  start           Boot a CMS in PHP-WASM and start a local HTTP server
-  run-blueprint   Run a Blueprint headlessly without starting an HTTP server
-  build-snapshot  Boot a CMS, optionally run a Blueprint, and export a .zip snapshot
-  publish-static  Boot a CMS headlessly and export/publish a static version of the site
-  cli             Run the CMS's native CLI (e.g. cli/joomla.php) in PHP-WASM
-  fetch           One-shot HTTP request and verification against a booted CMS route
-  setup agent     Install the bundled Agent Skill and configure MCP for coding agents
-  agents init     Scaffold or update the @cms-playground block in AGENTS.md
-  cache           Inspect or clear the local CMS bundle cache (path, ls, clear)
-  mcp             Start a local stdio MCP server for coding agents
-  doctor          Run preflight environment, cache, port, and auto-mount checks
-  docs            Search bundled documentation offline (list, query, or print full topic)
-  list            Show registered CMS adapters and supported PHP versions
-  map             Output a machine-readable catalog of commands, adapters, and Blueprint steps
-
-CMS Selection (pick one):
-  --joomla[=<ver>]   Run Joomla (default: latest, e.g. --joomla or --joomla=6.2)
-  --wp[=<ver>]       Run WordPress (default: latest, e.g. --wp or --wp=6.7)
-  --drupal[=<ver>]   Run Drupal (default: latest, e.g. --drupal or --drupal=11.4.13)
-  --typo3[=<ver>]    Run TYPO3 (default: 13, e.g. --typo3 or --typo3=13.4)
-  --kirby[=<ver>]    Run Kirby (default: latest, e.g. --kirby or --kirby=5.6.4)
-
-Options:
-  --php=<version>                PHP version (e.g. 8.3, 8.4, 8.5)
-  --port=<number>                Local HTTP port (default: 8790)
-  --host=<address>               Bind address (default: 127.0.0.1)
-  --site=<dir>                   Mount an existing local site directory instead of a fresh bundle
-  --reset                        Re-initialize a persistent --site directory from a fresh bundle
-  --blueprint=<src>              Blueprint JSON file path or URL to execute after boot
-  --output=<path>                Output path (.zip for build-snapshot, directory for publish-static)
-  --publish-static[=<dir>]       Enable static publishing on start via /__publish (default dir: ./dist)
-  --base-url=<url>               Canonical production base URL for static export (default: relative paths)
-  --target=<name>                Static publish target (default: local)
-  --clean                        Remove stale files from previous static publish manifest
-  --fail-on-error                Exit non-zero if static crawl encounters broken internal links
-  --max-pages=<number>           Maximum HTML pages to crawl during static export (default: 500)
-  --exclude=<prefix>             Additional URL prefix to skip during static export (repeatable)
-  --mount=<src:vfs>              Mount a host folder into VFS after configure (repeatable)
-  --mount-before-install=<s:v>   Mount a host folder into VFS before configure (repeatable)
-  --auto-mount[=dir]             Auto-detect and mount a local CMS extension, theme, or content directory (default: CWD)
-  --cwd=<path>                   Resolve relative paths (--site, --blueprint, --mount, --auto-mount, --output) from <path>
-  --json                         Emit machine-readable JSON receipts to stdout and structured errors to stderr
-  --paths                        Print canonical command invocations one per line (for map)
-  --verbosity=<level>            Logging level: quiet, normal, debug (default: normal)
-  --quiet                        Alias for --verbosity=quiet
-  -h, --help                     Show this help message
-
-Environment:
-  CMS_PLAYGROUND_AGENT=1 | CI=1  Enable agent mode (--json, non-interactive, no ANSI colors)
-
-Setup Agent Options (cms-playground setup agent):
-  --agent <id>                   Target agent (auto, all, claude-code, cursor, codex, vscode, antigravity, generic)
-  -p, --project                  Install skill and MCP config into the current project
-  -y, --yes                      Skip confirmation prompts
-  --skip-mcp                     Install the bundled skill without writing MCP config
-  --dry-run                      Preview planned file and config changes without writing
-  --force                        Overwrite locally modified skill files
-
-Fetch Options (cms-playground fetch [path]):
-  --status                       Report HTTP status line
-  --headers                      Include HTTP response headers
-  --summary                      Extract HTML <title> and bounded text excerpt without dumping raw HTML
-  --output=<file>                Write response body to a file
-  --verify-status=<code>         Exit non-zero if HTTP status does not equal <code>
-  --fail-on-php-error            Exit non-zero if PHP warnings, notices, or fatal errors are detected
-`.trim();
+export const HELP_TEXT = renderGlobalHelp(buildCliMap());
 
 /**
  * Returns true when running in agent mode (CMS_PLAYGROUND_AGENT=1 or CI=1).
@@ -245,11 +157,15 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     portExplicit: false,
     host: '127.0.0.1',
     hostExplicit: false,
+    workers: 1,
+    readyFile: null,
     site: null,
     reset: false,
     blueprint: null,
     output: null,
     publishStatic: null,
+    login: false,
+    open: false,
     baseUrl: null,
     target: 'local',
     clean: false,
@@ -274,7 +190,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     force: false,
     status: false,
     headers: false,
+    body: false,
     summary: false,
+    method: 'GET',
+    requestHeaders: {},
+    data: null,
     verifyStatus: null,
     failOnPhpError: false,
     verbosity: 'normal',
@@ -354,6 +274,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
       continue;
     }
 
+    if (arg === '--body') {
+      options.body = true;
+      continue;
+    }
+
     if (arg === '--summary') {
       options.summary = true;
       continue;
@@ -366,6 +291,16 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
 
     if (arg === '--reset') {
       options.reset = true;
+      continue;
+    }
+
+    if (arg === '--login') {
+      options.login = true;
+      continue;
+    }
+
+    if (arg === '--open') {
+      options.open = true;
       continue;
     }
 
@@ -453,6 +388,29 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           options.host = nextValue();
           options.hostExplicit = true;
           break;
+        case 'workers': {
+          const rawWorkers = nextValue();
+          if (String(rawWorkers).trim().toLowerCase() === 'auto') {
+            options.workers = 'auto';
+          } else {
+            const parsedWorkers = Number(rawWorkers);
+            if (!Number.isInteger(parsedWorkers) || parsedWorkers < 1 || parsedWorkers > 32) {
+              throw new PlaygroundError(
+                `Invalid --workers value "${rawWorkers}". Expected an integer between 1 and 32, or "auto".`,
+                {
+                  code: 'invalid_option',
+                  exitCode: EXIT_CODES.VALIDATION,
+                  suggestions: ['Pass --workers=4, --workers=auto, or omit --workers for the default single worker.'],
+                }
+              );
+            }
+            options.workers = parsedWorkers;
+          }
+          break;
+        }
+        case 'ready-file':
+          options.readyFile = nextValue();
+          break;
         case 'site':
           options.site = nextValue();
           break;
@@ -491,6 +449,36 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           break;
         case 'agent':
           options.agents.push(nextValue());
+          break;
+        case 'method': {
+          const verb = nextValue().trim().toUpperCase();
+          if (!/^[A-Z]+$/.test(verb)) {
+            throw new PlaygroundError(`Invalid HTTP method: ${verb}`, {
+              code: 'invalid_option',
+              exitCode: EXIT_CODES.VALIDATION,
+              suggestions: ['Pass a valid HTTP method such as GET, POST, PUT, PATCH, DELETE, or HEAD.'],
+            });
+          }
+          options.method = verb;
+          break;
+        }
+        case 'header': {
+          const rawHeader = nextValue();
+          const colonIdx = rawHeader.indexOf(':');
+          const headerName = colonIdx === -1 ? '' : rawHeader.slice(0, colonIdx).trim();
+          const headerVal = colonIdx === -1 ? '' : rawHeader.slice(colonIdx + 1).trim();
+          if (colonIdx === -1 || !headerName) {
+            throw new PlaygroundError(`Invalid --header value "${rawHeader}". Expected "Name: Value".`, {
+              code: 'invalid_option',
+              exitCode: EXIT_CODES.VALIDATION,
+              suggestions: ['Pass --header="Accept: application/json".'],
+            });
+          }
+          options.requestHeaders[headerName.toLowerCase()] = headerVal;
+          break;
+        }
+        case 'data':
+          options.data = nextValue();
           break;
         case 'verify-status': {
           const code = Number(nextValue());
@@ -625,10 +613,29 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     });
 
   if (options.help || !command) {
+    const cliMap = buildCliMap();
+    const cmdDef = options.help && command ? findCommandHelp(cliMap, command, subcommand) : null;
+
+    if (cmdDef) {
+      const commandHelp = renderCommandHelp(cmdDef);
+      if (options.json) {
+        emitJson({
+          command: cmdDef.id,
+          usage: cmdDef.usage,
+          description: cmdDef.description,
+          flags: cmdDef.flags,
+          help: commandHelp,
+        });
+      } else {
+        console.log(commandHelp);
+      }
+      return EXIT_CODES.OK;
+    }
+
     if (options.json) {
       emitJson({
         help: HELP_TEXT,
-        commands: ['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'cli', 'fetch', 'setup agent', 'agents init', 'cache', 'mcp', 'doctor', 'docs', 'list', 'map'],
+        commands: cliMap.commands.map((c) => c.id),
       });
     } else {
       console.log(HELP_TEXT);
@@ -1045,6 +1052,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         version: resolvedCmsVersion,
         phpVersion: effectivePhpOption,
         port: effectivePortOption,
+        autoPortFallback: !options.portExplicit,
         host: effectiveHostOption,
         site: resolvedSite,
         reset: options.reset,
@@ -1053,6 +1061,8 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         autoMount: resolvedAutoMount,
         blueprintSource: resolvedBlueprint,
         publishStatic: publishStaticConfig,
+        autoLogin: options.login,
+        workers: options.workers,
         verbosity: options.verbosity,
         quiet: effectiveQuiet,
         log: effectiveQuiet ? () => {} : reporter.log,
@@ -1064,23 +1074,55 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     const durationMs = performance.now() - bootStarted;
     reporter.stop();
 
+    const startReceipt = {
+      url: instance.url,
+      adminUrl: instance.adminUrl,
+      port: instance.port,
+      host: effectiveHostOption,
+      ...(instance.loginUrl ? { loginUrl: instance.loginUrl } : {}),
+      ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
+      username: instance.username,
+      password: instance.password,
+      cms: adapter.name,
+      version: instance.version,
+      phpVersion: instance.phpVersion,
+      workers: instance.workers,
+      mounts: instance.mounts,
+      pid: process.pid,
+    };
+
+    const readyFilePath = options.readyFile ? resolve(baseDir, options.readyFile) : null;
+    const cleanupReadyFile = () => {
+      if (readyFilePath) {
+        try {
+          rmSync(readyFilePath, { force: true });
+        } catch {}
+      }
+    };
+    if (readyFilePath) {
+      const readyDir = dirname(readyFilePath);
+      mkdirSync(readyDir, { recursive: true });
+      const tmpReadyPath = join(readyDir, `.cms-pg-ready-${process.pid}-${Date.now()}.tmp`);
+      writeFileSync(tmpReadyPath, `${JSON.stringify(startReceipt, null, 2)}\n`, 'utf8');
+      renameSync(tmpReadyPath, readyFilePath);
+      process.once('exit', cleanupReadyFile);
+    }
+
     if (options.json) {
-      emitJson({
-        url: instance.url,
-        adminUrl: instance.adminUrl,
-        ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
-        username: instance.username,
-        password: instance.password,
-        cms: adapter.name,
-        version: instance.version,
-        phpVersion: instance.phpVersion,
-        mounts: instance.mounts,
-        pid: process.pid,
-      });
+      emitJson(startReceipt);
     } else if (!options.quiet) {
       console.log('');
       console.log(ui.renderStartBanner({ adapter, instance, durationMs, siteDir: resolvedSite }));
       reporter.startRequestLogging();
+    }
+
+    if (options.open) {
+      const { openInBrowser } = await import('./open-browser.js');
+      openInBrowser(instance.loginUrl ?? instance.url, {
+        env,
+        agentMode: options.agentMode,
+        json: options.json,
+      });
     }
 
     const shutdown = async () => {
@@ -1090,6 +1132,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       try {
         await instance.close();
       } finally {
+        cleanupReadyFile();
         process.exit(EXIT_CODES.OK);
       }
     };
@@ -1418,9 +1461,13 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       fetched = await fetchPlaygroundPage({
         adapter,
         path: subcommand ?? '/',
+        method: options.method,
+        requestHeaders: options.requestHeaders,
+        requestBody: options.data,
         version: resolvedCmsVersion,
         phpVersion: effectivePhpOption,
         site: resolvedSite,
+        reset: options.reset,
         mountsBeforeInstall: effectiveMountsBeforeInstall,
         mounts: effectiveMounts,
         autoMount: resolvedAutoMount,
@@ -1429,6 +1476,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         quiet: effectiveQuiet,
         showStatus: options.status,
         showHeaders: options.headers,
+        showBody: options.body,
         summary: options.summary,
         outputPath: resolvedOutput,
         verifyStatus: options.verifyStatus,
@@ -1440,28 +1488,42 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       throw error;
     }
     stderrReporter.stop();
-    const { result } = fetched;
+    const { result, bodyText } = fetched;
 
     if (options.json) {
       emitJson(result);
     } else if (!options.quiet) {
-      console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
-      if (options.headers && result.headers) {
-        for (const [name, value] of Object.entries(result.headers)) {
-          console.log(`${name}: ${value}`);
+      const statusOnly = options.status && !options.headers && !options.body && !options.summary && !result.output;
+      if (statusOnly) {
+        console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
+      } else if (options.body && !options.status && !options.headers && !options.summary && !result.output) {
+        console.log(bodyText);
+        if (result.phpErrors.length > 0) {
+          console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
         }
-      }
-      if (options.summary) {
-        console.log(`Title: ${result.title ?? '(none)'}`);
-        if (result.excerpt) {
-          console.log(`Excerpt: ${result.excerpt}`);
+      } else {
+        console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
+        if (options.headers && result.headers) {
+          for (const [name, value] of Object.entries(result.headers)) {
+            console.log(`${name}: ${value}`);
+          }
         }
-      }
-      if (result.output) {
-        console.log(`Fetched ${result.path} -> ${result.output} (${result.bytes} bytes).`);
-      }
-      if (result.phpErrors.length > 0) {
-        console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
+        if (options.summary) {
+          console.log(`Title: ${result.title ?? '(none)'}`);
+          if (result.excerpt) {
+            console.log(`Excerpt: ${result.excerpt}`);
+          }
+        }
+        if (options.body) {
+          console.log('');
+          console.log(bodyText);
+        }
+        if (result.output) {
+          console.log(`Fetched ${result.path} -> ${result.output} (${result.bytes} bytes).`);
+        }
+        if (result.phpErrors.length > 0) {
+          console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
+        }
       }
     }
 

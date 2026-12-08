@@ -10,10 +10,13 @@ import {
   getAdapter,
   listAdapters,
   parseMountSpec,
+  publishStatic,
   runBlueprintHeadless,
   runCmsCli,
   startPlayground,
 } from '@cms-playground/core';
+import { loadDocsCatalog, queryDocs } from './docs.js';
+import { buildCliMap } from './map.js';
 import { summarizeHtmlBody } from './fetch.js';
 
 export const MCP_SERVER_INFO = Object.freeze({
@@ -99,6 +102,58 @@ export const MCP_TOOLS = Object.freeze([
     },
   },
   {
+    name: 'list_playgrounds',
+    description: 'List all currently running managed Playground instances, URLs, and site paths.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'query_docs',
+    description:
+      'Search offline CMS Playground documentation and Blueprint step schemas without booting PHP-WASM.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional topic slug or search query (omit to list all topics).' },
+        all: { type: 'boolean', description: 'Return the full offline documentation catalog.' },
+        includeBlueprintSteps: {
+          type: 'boolean',
+          description: 'Include machine-readable core and adapter Blueprint step schemas.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'publish_static',
+    description:
+      'Crawl and export a static site from a running Playground instance (via id) or an ephemeral CMS instance (via cms).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Running instance id returned by start_playground.' },
+        cms: { type: 'string', description: 'CMS adapter name for a headless ephemeral publish when id is omitted.' },
+        outputDir: { type: 'string', description: 'Destination directory for static export (default "./dist").' },
+        target: { type: 'string', description: 'Static publish target name (default "local").' },
+        baseUrl: { type: 'string', description: 'Optional canonical production base URL for link rewriting.' },
+        clean: { type: 'boolean', description: 'Remove stale files from the previous publish manifest.' },
+        maxPages: { type: 'integer', minimum: 1, description: 'Maximum HTML pages to crawl (default 500).' },
+        exclude: { type: 'array', items: { type: 'string' }, description: 'URL prefixes to skip during crawl.' },
+        site: { type: 'string', description: 'Local site directory (ephemeral mode).' },
+        version: { type: 'string', description: 'CMS version (ephemeral mode).' },
+        php: { type: 'string', description: 'PHP version (ephemeral mode).' },
+        blueprint: { type: 'string', description: 'Blueprint file path or URL (ephemeral mode).' },
+        autoMount: { oneOf: [{ type: 'boolean' }, { type: 'string' }] },
+        mounts: { type: 'array', items: { type: 'string' } },
+        mountsBeforeInstall: { type: 'array', items: { type: 'string' } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'run_blueprint',
     description: 'Execute a Blueprint JSON file or URL headlessly in PHP-WASM without starting an HTTP server.',
     inputSchema: {
@@ -172,6 +227,8 @@ export const MCP_TOOLS = Object.freeze([
         php: { type: 'string', description: 'PHP version (ephemeral mode).' },
         blueprint: { type: 'string', description: 'Blueprint file path or URL (ephemeral mode).' },
         autoMount: { oneOf: [{ type: 'boolean' }, { type: 'string' }] },
+        mounts: { type: 'array', items: { type: 'string' }, description: 'Host:VFS mounts applied after configure (ephemeral mode).' },
+        mountsBeforeInstall: { type: 'array', items: { type: 'string' }, description: 'Host:VFS mounts applied before configure (ephemeral mode).' },
         format: {
           type: 'string',
           enum: ['full', 'summary'],
@@ -288,6 +345,10 @@ export function createMcpServer(deps = {}) {
     startPlaygroundImpl = startPlayground,
     runBlueprintHeadlessImpl = runBlueprintHeadless,
     runCmsCliImpl = runCmsCli,
+    publishStaticImpl = publishStatic,
+    loadDocsCatalogImpl = loadDocsCatalog,
+    queryDocsImpl = queryDocs,
+    buildCliMapImpl = buildCliMap,
     fetchImpl = globalThis.fetch,
   } = deps;
 
@@ -427,6 +488,93 @@ export function createMcpServer(deps = {}) {
         return { stopped: [entry.id] };
       }
 
+      case 'list_playgrounds': {
+        return {
+          instances: Array.from(instances.values()).map((entry) => ({
+            id: entry.id,
+            cms: entry.cms,
+            label: entry.label,
+            version: entry.version,
+            phpVersion: entry.phpVersion,
+            url: entry.url,
+            adminUrl: entry.adminUrl,
+            site: entry.site,
+          })),
+        };
+      }
+
+      case 'query_docs': {
+        const catalog = loadDocsCatalogImpl();
+        const result = queryDocsImpl(
+          {
+            query: typeof args.query === 'string' && args.query.trim() ? [args.query] : [],
+            all: Boolean(args.all),
+          },
+          catalog
+        );
+        if (args.includeBlueprintSteps || args.query === 'adapter-steps') {
+          return {
+            ...result,
+            blueprintSteps: buildCliMapImpl().blueprintSteps,
+          };
+        }
+        return result;
+      }
+
+      case 'publish_static': {
+        const outputDir = resolve(baseDir, args.outputDir ?? './dist');
+        if (args.id) {
+          const entry = requireInstance(args.id);
+          if (typeof entry.instance.publish !== 'function') {
+            throw new PlaygroundError(`Instance "${entry.id}" does not support publish_static.`, {
+              code: 'unsupported_operation',
+              exitCode: EXIT_CODES.VALIDATION,
+            });
+          }
+          const published = await entry.instance.publish({
+            outputDir,
+            target: args.target ?? 'local',
+            baseUrl: args.baseUrl ?? null,
+            clean: Boolean(args.clean),
+            maxPages: args.maxPages ?? 500,
+            exclude: Array.isArray(args.exclude) ? args.exclude : [],
+          });
+          const { manifest: _omitManifest, ...summary } = published;
+          return { cms: entry.cms, ...summary };
+        }
+
+        if (args.cms) {
+          const adapter = requireAdapter(args.cms);
+          const published = await publishStaticImpl({
+            adapter,
+            outputDir,
+            target: args.target ?? 'local',
+            baseUrl: args.baseUrl ?? null,
+            clean: Boolean(args.clean),
+            maxPages: args.maxPages ?? 500,
+            exclude: Array.isArray(args.exclude) ? args.exclude : [],
+            blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
+            version: args.version ?? null,
+            phpVersion: args.php ?? null,
+            site: args.site ? resolve(baseDir, args.site) : null,
+            mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
+            mounts: parseMountList(args.mounts, baseDir),
+            autoMount: resolveAutoMount(args.autoMount, baseDir),
+            verbosity: 'quiet',
+            quiet: true,
+            log: () => {},
+          });
+          const { manifest: _omitManifest, ...summary } = published;
+          return { cms: adapter.name, ...summary };
+        }
+
+        throw new PlaygroundError('Provide either "id" (running instance) or "cms" (ephemeral publish).', {
+          code: 'missing_option',
+          exitCode: EXIT_CODES.VALIDATION,
+          suggestions: ['Pass "id" from start_playground or "cms" for a headless static publish.'],
+        });
+      }
+
       case 'run_blueprint': {
         const adapter = requireAdapter(args.cms);
         if (!args.blueprint || typeof args.blueprint !== 'string') {
@@ -559,6 +707,8 @@ export function createMcpServer(deps = {}) {
             port: 0,
             host: '127.0.0.1',
             site: args.site ? resolve(baseDir, args.site) : null,
+            mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
+            mounts: parseMountList(args.mounts, baseDir),
             autoMount: resolveAutoMount(args.autoMount, baseDir),
             blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
             verbosity: 'normal',
