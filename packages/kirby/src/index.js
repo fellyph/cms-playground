@@ -107,6 +107,7 @@ export const kirbyAdapter = {
   phpExtensions: ['intl'],
   defaultVersion: 'latest',
   adminPath: '/panel',
+  statePaths: ['content', 'site/accounts', 'site/config'],
   staticExport: {
     exclude: ['/panel', '/api'],
   },

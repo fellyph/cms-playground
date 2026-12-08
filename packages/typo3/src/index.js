@@ -375,6 +375,7 @@ export const typo3Adapter = {
   defaultVersion: '13',
   adminPath: '/typo3',
   warmupPath: '/typo3/login',
+  statePaths: ['var/sqlite', 'config/system/settings.php', 'config/sites', 'public/fileadmin'],
   staticExport: {
     exclude: ['/typo3'],
   },

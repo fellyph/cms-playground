@@ -35,6 +35,7 @@ import {
   runPhpCode,
   unpackZip,
 } from './runtime.js';
+import { createRemoteSyncSession } from './remote/index.js';
 import { createWorkerPool, resolveWorkerCount } from './worker-pool.js';
 
 let staticModulePromise = null;
@@ -229,6 +230,9 @@ async function bootSite({
   stageDir = null,
   allowCli = false,
   sharedRoot = false,
+  remoteMount = null,
+  remoteBranch = null,
+  remoteOptions = {},
   mountsBeforeInstall = [],
   mounts = [],
   autoMount = null,
@@ -290,11 +294,15 @@ async function bootSite({
       assertSafeResetTarget(absSite);
       mkdirSync(absSite, { recursive: true });
     } else if (!existsSync(absSite)) {
-      throw new PlaygroundError(`Site directory does not exist: ${absSite}`, {
-        code: 'site_not_found',
-        exitCode: EXIT_CODES.NOT_FOUND,
-        suggestions: ['Verify the --site directory path or omit --site to boot a fresh CMS bundle.'],
-      });
+      if (remoteMount) {
+        mkdirSync(absSite, { recursive: true });
+      } else {
+        throw new PlaygroundError(`Site directory does not exist: ${absSite}`, {
+          code: 'site_not_found',
+          exitCode: EXIT_CODES.NOT_FOUND,
+          suggestions: ['Verify the --site directory path or omit --site to boot a fresh CMS bundle.'],
+        });
+      }
     }
   }
 
@@ -344,6 +352,9 @@ async function bootSite({
   let preparedDirUsed = null;
   let stagingDir = null;
   let ephemeralRootDir = null;
+  let remoteTempDir = null;
+  let remoteSession = null;
+  let remotePullResult = null;
   let rootHostDir = absSite ?? stageDir ?? null;
   let rootMountHandler = null;
 
@@ -364,6 +375,11 @@ async function bootSite({
       ephemeralRootDir = null;
       removeDirForce(dirToClean);
     }
+    if (remoteTempDir) {
+      const dirToClean = remoteTempDir;
+      remoteTempDir = null;
+      removeDirForce(dirToClean);
+    }
   };
 
   try {
@@ -376,6 +392,7 @@ async function bootSite({
       !absSite &&
       !reset &&
       !stageDir &&
+      !remoteMount &&
       mountsBeforeInstall.length === 0 &&
       typeof adapter.reconfigurePrepared === 'function' &&
       typeof adapter.resolvePreparedHint === 'function' &&
@@ -595,6 +612,61 @@ async function bootSite({
             log: statusLog,
           })) ?? {};
       }
+    } else if (remoteMount) {
+      const remoteWorkDir = absSite
+        ? absSite
+        : (remoteTempDir = mkdtempSync(join(tmpdir(), `cms-pg-remote-${adapter.name}-`)));
+      rootHostDir = remoteWorkDir;
+
+      remoteSession = createRemoteSyncSession({
+        remoteMount,
+        branch: remoteBranch ?? undefined,
+        adapter,
+        siteDir: remoteWorkDir,
+        providerOptions: remoteOptions,
+        log: statusLog,
+      });
+
+      await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(remoteWorkDir));
+
+      const hasCmsCore =
+        existsSync(join(remoteWorkDir, 'index.php')) ||
+        existsSync(join(remoteWorkDir, 'public', 'index.php'));
+
+      if (!hasCmsCore || reset) {
+        const cacheDir = getCacheDir(adapter.name);
+        bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir, log: statusLog });
+
+        if (bundle?.zipBytes) {
+          statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
+          await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
+        }
+      }
+
+      statusLog(`Pulling remote state from ${remoteSession.getStatus().location.formatted}...`);
+      remotePullResult = await remoteSession.pull();
+      const hasPulledState = remotePullResult?.status !== 'empty';
+
+      php.chdir(DOCUMENT_ROOT);
+
+      if (mountsBeforeInstall.length > 0) {
+        debugLog(`Mounting ${mountsBeforeInstall.length} pre-install director${mountsBeforeInstall.length === 1 ? 'y' : 'ies'}...`);
+        await mountDirectories(php, mountsBeforeInstall);
+      }
+
+      statusLog(`Configuring ${adapter.label}...`);
+      info =
+        (await adapter.configure({
+          php,
+          documentRoot: DOCUMENT_ROOT,
+          url,
+          password,
+          site: hasPulledState ? remoteWorkDir : null,
+          bundle,
+          log: statusLog,
+        })) ?? {};
+
+      remoteSession.setPhp(php, DOCUMENT_ROOT);
     } else {
       if (absSite && !reset) {
         statusLog(`Mounting local site ${absSite}...`);
@@ -704,6 +776,8 @@ async function bootSite({
       rootMountHandler,
       preparedDir: preparedDirUsed,
       upperDir,
+      remoteSession,
+      remotePullResult,
       effectivePhp: String(effectivePhp),
       effectiveVersion,
       statusLog,
@@ -872,6 +946,10 @@ export async function startPlayground({
   listen = true,
   site = null,
   reset = false,
+  remoteMount = null,
+  remoteBranch = null,
+  remoteOptions = {},
+  syncOnExit = false,
   mountsBeforeInstall = [],
   mounts = [],
   autoMount = null,
@@ -903,6 +981,17 @@ export async function startPlayground({
         exclude: typeof publishStaticOptions === 'object' ? (publishStaticOptions.exclude ?? []) : [],
         seeds: typeof publishStaticOptions === 'object' ? (publishStaticOptions.seeds ?? []) : [],
         writeManifest: typeof publishStaticOptions === 'object' ? publishStaticOptions.writeManifest !== false : true,
+        space: typeof publishStaticOptions === 'object' ? (publishStaticOptions.space ?? null) : null,
+        team: typeof publishStaticOptions === 'object' ? (publishStaticOptions.team ?? null) : null,
+        access: typeof publishStaticOptions === 'object' ? (publishStaticOptions.access ?? null) : null,
+        branch: typeof publishStaticOptions === 'object' ? (publishStaticOptions.branch ?? null) : null,
+        message: typeof publishStaticOptions === 'object' ? (publishStaticOptions.message ?? null) : null,
+        dryRun: typeof publishStaticOptions === 'object' ? Boolean(publishStaticOptions.dryRun) : false,
+        token: typeof publishStaticOptions === 'object' ? (publishStaticOptions.token ?? null) : null,
+        apiUrl: typeof publishStaticOptions === 'object' ? (publishStaticOptions.apiUrl ?? null) : null,
+        profile: typeof publishStaticOptions === 'object' ? (publishStaticOptions.profile ?? null) : null,
+        claimToken: typeof publishStaticOptions === 'object' ? (publishStaticOptions.claimToken ?? null) : null,
+        execFile: typeof publishStaticOptions === 'object' ? (publishStaticOptions.execFile ?? null) : null,
       }
     : null;
 
@@ -946,6 +1035,9 @@ export async function startPlayground({
       reset,
       allowCli: true,
       sharedRoot: workerCount > 1,
+      remoteMount,
+      remoteBranch,
+      remoteOptions,
       mountsBeforeInstall,
       mounts,
       autoMount,
@@ -1009,6 +1101,22 @@ export async function startPlayground({
     let publishInProgress = false;
     let lastPublish = null;
 
+    const runExclusive = workerPool ? workerPool.runOnPrimary : serialized;
+
+    const triggerSync = booted.remoteSession
+      ? async ({ direction = 'push', force = false, dryRun = false, message = null } = {}) => {
+          if (isClosing) {
+            throw new PlaygroundError('Playground instance is shutting down', {
+              code: 'instance_closed',
+              exitCode: EXIT_CODES.CONFLICT,
+            });
+          }
+          return await runExclusive(() =>
+            booted.remoteSession.sync({ direction, force, dryRun, message })
+          );
+        }
+      : null;
+
     const triggerPublish = async (overrides = {}) => {
       const cfg = publishConfig
         ? { ...publishConfig, ...overrides }
@@ -1021,10 +1129,21 @@ export async function startPlayground({
             exclude: overrides.exclude ?? [],
             seeds: overrides.seeds ?? [],
             writeManifest: overrides.writeManifest !== false,
+            space: overrides.space ?? null,
+            team: overrides.team ?? null,
+            access: overrides.access ?? null,
+            branch: overrides.branch ?? null,
+            message: overrides.message ?? null,
+            dryRun: Boolean(overrides.dryRun),
+            token: overrides.token ?? null,
+            apiUrl: overrides.apiUrl ?? null,
+            profile: overrides.profile ?? null,
+            claimToken: overrides.claimToken ?? null,
+            execFile: overrides.execFile ?? null,
           };
       const activePublisher = overrides.target
-        ? resolvePublisherOrThrow(overrides.target)
-        : (publisher ?? resolvePublisherOrThrow(cfg.target));
+        ? await resolvePublisherOrThrow(overrides.target)
+        : (publisher ?? await resolvePublisherOrThrow(cfg.target));
 
       if (publishInProgress) {
         throw new Error('Publish already in progress');
@@ -1055,6 +1174,17 @@ export async function startPlayground({
             outputDir: cfg.outputDir,
             clean: cfg.clean,
             writeManifest: cfg.writeManifest,
+            space: cfg.space,
+            team: cfg.team,
+            access: cfg.access,
+            branch: cfg.branch,
+            message: cfg.message,
+            dryRun: cfg.dryRun,
+            token: cfg.token,
+            apiUrl: cfg.apiUrl,
+            profile: cfg.profile,
+            claimToken: cfg.claimToken,
+            execFile: cfg.execFile,
           },
           log: statusLog,
         });
@@ -1064,6 +1194,10 @@ export async function startPlayground({
           target: published.target,
           outputDir: published.outputDir ?? null,
           url: published.url ?? null,
+          ...(published.versionUrl !== undefined ? { versionUrl: published.versionUrl } : {}),
+          ...(published.versionId !== undefined ? { versionId: published.versionId } : {}),
+          ...(published.spaceId !== undefined ? { spaceId: published.spaceId } : {}),
+          ...(published.dryRun !== undefined ? { dryRun: published.dryRun } : {}),
           pages: exported.manifest.stats.pages,
           assets: exported.manifest.stats.assets,
           filesWritten: published.filesWritten,
@@ -1134,6 +1268,76 @@ export async function startPlayground({
           response.statusCode = loginRes?.status ?? 302;
           response.end(request.method === 'HEAD' ? undefined : (loginRes?.body ?? ''));
           statusLog(`${request.method} /__login ${response.statusCode} ${Math.round(performance.now() - started)} ms`);
+          return;
+        }
+
+        // Control endpoint for on-demand remote state sync when --remote-mount is active.
+        if (booted.remoteSession && (parsedUrl.pathname === '/__sync' || parsedUrl.pathname === '/__sync/')) {
+          if (request.method === 'GET') {
+            const status = booted.remoteSession.getStatus();
+            const { dirty, diff } = booted.remoteSession.getDiff();
+            const payload = JSON.stringify({
+              enabled: true,
+              ...status,
+              dirty,
+              diff,
+            });
+            response.statusCode = 200;
+            response.setHeader('content-type', 'application/json; charset=utf-8');
+            response.end(payload);
+            return;
+          }
+
+          if (request.method === 'POST') {
+            const bodyChunks = [];
+            for await (const chunk of request) {
+              bodyChunks.push(chunk);
+            }
+            const rawBody = Buffer.concat(bodyChunks).toString('utf8').trim();
+            let syncReq = {};
+            if (rawBody) {
+              try {
+                syncReq = JSON.parse(rawBody);
+              } catch {
+                response.statusCode = 400;
+                response.setHeader('content-type', 'application/json; charset=utf-8');
+                response.end(JSON.stringify({ ok: false, error: 'Invalid JSON request body' }));
+                return;
+              }
+            }
+
+            try {
+              const result = await triggerSync({
+                direction: syncReq.direction ?? 'push',
+                force: Boolean(syncReq.force),
+                dryRun: Boolean(syncReq.dryRun),
+                message: syncReq.message ?? null,
+              });
+              response.statusCode = 200;
+              response.setHeader('content-type', 'application/json; charset=utf-8');
+              response.end(JSON.stringify(result));
+              statusLog(`POST /__sync 200 ${Math.round(performance.now() - started)} ms (${result.status ?? 'ok'})`);
+              return;
+            } catch (syncError) {
+              if (syncError?.code === 'remote_sync_busy' || syncError?.code === 'remote_conflict') {
+                response.statusCode = 409;
+                response.setHeader('content-type', 'application/json; charset=utf-8');
+                response.end(JSON.stringify({ ok: false, code: syncError.code, error: syncError.message }));
+                return;
+              }
+              if (syncError?.code === 'invalid_sync_direction') {
+                response.statusCode = 400;
+                response.setHeader('content-type', 'application/json; charset=utf-8');
+                response.end(JSON.stringify({ ok: false, code: syncError.code, error: syncError.message }));
+                return;
+              }
+              throw syncError;
+            }
+          }
+
+          response.statusCode = 405;
+          response.setHeader('allow', 'GET, POST');
+          response.end('Method Not Allowed');
           return;
         }
 
@@ -1234,7 +1438,6 @@ export async function startPlayground({
         });
       }
 
-      const runExclusive = workerPool ? workerPool.runOnPrimary : serialized;
       return await runExclusive(async () => {
         if (isClosing) {
           throw new PlaygroundError('Playground instance is shutting down', {
@@ -1296,6 +1499,9 @@ export async function startPlayground({
       loginUrl: autoLogin ? `${boundUrl}/__login` : null,
       publishUrl: publishConfig ? `${boundUrl}/__publish` : null,
       publishOutputDir: publishConfig ? resolve(publishConfig.outputDir) : null,
+      syncUrl: booted.remoteSession ? `${boundUrl}/__sync` : null,
+      remoteMount: booted.remoteSession ? booted.remoteSession.getStatus() : null,
+      triggerSync,
       username: info.username ?? 'admin',
       password: info.password ?? password,
       version: bundle?.version ?? effectiveVersion,
@@ -1315,6 +1521,14 @@ export async function startPlayground({
           await workerPool.close();
         }
         await serialized(() => {}).catch(() => {});
+        if (syncOnExit && booted.remoteSession) {
+          try {
+            statusLog('Auto-syncing remote state on exit...');
+            await booted.remoteSession.push({ message: 'Auto-sync on exit' });
+          } catch (error) {
+            statusLog(`Auto-sync on exit failed: ${error?.message ?? error}`);
+          }
+        }
         try {
           php.exit();
         } catch {}
@@ -1476,12 +1690,26 @@ export async function publishStatic({
   exclude = [],
   seeds = [],
   writeManifest = true,
+  space = null,
+  team = null,
+  access = null,
+  branch = null,
+  message = null,
+  dryRun = false,
+  token = null,
+  apiUrl = null,
+  profile = null,
+  claimToken = null,
+  execFile = null,
   url = 'http://127.0.0.1:8790',
   blueprintSource = null,
   version = null,
   phpVersion = null,
   site = null,
   reset = false,
+  remoteMount = null,
+  remoteBranch = null,
+  remoteOptions = {},
   mountsBeforeInstall = [],
   mounts = [],
   autoMount = null,
@@ -1498,6 +1726,9 @@ export async function publishStatic({
     url,
     site,
     reset,
+    remoteMount,
+    remoteBranch,
+    remoteOptions,
     mountsBeforeInstall,
     mounts,
     autoMount,
@@ -1541,6 +1772,17 @@ export async function publishStatic({
         outputDir,
         clean,
         writeManifest,
+        space,
+        team,
+        access,
+        branch,
+        message,
+        dryRun,
+        token,
+        apiUrl,
+        profile,
+        claimToken,
+        execFile,
       },
       log: booted.statusLog,
     });
@@ -1549,6 +1791,10 @@ export async function publishStatic({
       target: published.target,
       outputDir: published.outputDir ?? null,
       url: published.url ?? null,
+      ...(published.versionUrl !== undefined ? { versionUrl: published.versionUrl } : {}),
+      ...(published.versionId !== undefined ? { versionId: published.versionId } : {}),
+      ...(published.spaceId !== undefined ? { spaceId: published.spaceId } : {}),
+      ...(published.dryRun !== undefined ? { dryRun: published.dryRun } : {}),
       filesWritten: published.filesWritten,
       filesDeleted: published.filesDeleted ?? 0,
       bytes: published.bytes,
@@ -1569,6 +1815,75 @@ export async function publishStatic({
     } catch {}
     booted.releaseSiteLock?.();
   }
+}
+
+/**
+ * Synchronizes a local CMS site directory with a remote state bucket (push, pull, or status).
+ */
+export async function syncRemoteSite({
+  adapter,
+  remoteMount,
+  remoteBranch = null,
+  remoteOptions = {},
+  site = null,
+  direction = 'push',
+  force = false,
+  dryRun = false,
+  message = null,
+  verbosity = 'normal',
+  quiet = false,
+  log = () => {},
+} = {}) {
+  if (!remoteMount) {
+    throw new PlaygroundError('A --remote-mount location is required for remote sync.', {
+      code: 'missing_option',
+      exitCode: EXIT_CODES.VALIDATION,
+      suggestions: ['Pass --remote-mount=<provider://target[#branch]> (e.g. file:///path/to/bucket#main).'],
+    });
+  }
+
+  const effectiveVerbosity = quiet ? 'quiet' : verbosity;
+  const statusLog = effectiveVerbosity === 'quiet' ? () => {} : log;
+
+  const siteDir = site ? resolve(site) : null;
+  if (!siteDir) {
+    throw new PlaygroundError(`Remote sync (${direction}) requires --site=<dir>.`, {
+      code: 'missing_option',
+      exitCode: EXIT_CODES.VALIDATION,
+      suggestions: ['Pass --site=<dir> pointing to the local CMS site directory to sync.'],
+    });
+  }
+
+  if (direction === 'pull') {
+    mkdirSync(siteDir, { recursive: true });
+  } else if (!existsSync(siteDir)) {
+    throw new PlaygroundError(`Site directory does not exist: ${siteDir}`, {
+      code: 'site_not_found',
+      exitCode: EXIT_CODES.NOT_FOUND,
+      suggestions: ['Verify the --site directory path or run a pull first to populate it.'],
+    });
+  }
+
+  const session = createRemoteSyncSession({
+    remoteMount,
+    branch: remoteBranch ?? undefined,
+    adapter,
+    siteDir,
+    providerOptions: remoteOptions,
+    log: statusLog,
+  });
+
+  if (direction === 'status') {
+    const { dirty, diff } = session.getDiff();
+    return {
+      ...session.getStatus(),
+      status: 'status',
+      dirty,
+      diff,
+    };
+  }
+
+  return await session.sync({ direction, force, dryRun, message });
 }
 
 /**

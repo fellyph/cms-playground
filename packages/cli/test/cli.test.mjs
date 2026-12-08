@@ -624,4 +624,88 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
       (err) => err instanceof PlaygroundError && err.code === 'invalid_option'
     );
   });
+
+  it('parses remote mount, sync, and remote publish flags and validates --direction and --access', () => {
+    const startParsed = parseCliArgs([
+      'start',
+      '--wp',
+      '--remote-mount=spacefast://acme/my-site',
+      '--remote-branch=preview',
+      '--sync-on-exit',
+      '--publish-static',
+      '--target=spacefast',
+      '--space=my-site',
+      '--team=acme',
+      '--access=team',
+      '--message=Initial deploy',
+    ]);
+
+    assert.equal(startParsed.options.remoteMount, 'spacefast://acme/my-site');
+    assert.equal(startParsed.options.remoteBranch, 'preview');
+    assert.equal(startParsed.options.syncOnExit, true);
+    assert.equal(startParsed.options.target, 'spacefast');
+    assert.equal(startParsed.options.targetExplicit, true);
+    assert.equal(startParsed.options.space, 'my-site');
+    assert.equal(startParsed.options.team, 'acme');
+    assert.equal(startParsed.options.access, 'team');
+    assert.equal(startParsed.options.message, 'Initial deploy');
+
+    const aliasParsed = parseCliArgs([
+      'sync',
+      '--joomla',
+      '--remote=git+https://example.com/repo.git',
+      '--direction=pull',
+      '--force',
+      '--dry-run',
+      '--message=Sync pull',
+    ]);
+    assert.equal(aliasParsed.command, 'sync');
+    assert.equal(aliasParsed.options.remoteMount, 'git+https://example.com/repo.git');
+    assert.equal(aliasParsed.options.direction, 'pull');
+    assert.equal(aliasParsed.options.force, true);
+    assert.equal(aliasParsed.options.dryRun, true);
+    assert.equal(aliasParsed.options.message, 'Sync pull');
+
+    for (const dir of ['push', 'pull', 'status']) {
+      assert.equal(parseCliArgs(['sync', '--wp', `--direction=${dir}`]).options.direction, dir);
+    }
+
+    for (const level of ['private', 'team', 'public']) {
+      assert.equal(parseCliArgs(['publish-static', '--wp', `--access=${level}`]).options.access, level);
+    }
+
+    assert.throws(
+      () => parseCliArgs(['sync', '--wp', '--direction=merge']),
+      (err) => err instanceof PlaygroundError && err.code === 'invalid_option' && err.exitCode === EXIT_CODES.VALIDATION
+    );
+
+    assert.throws(
+      () => parseCliArgs(['publish-static', '--wp', '--access=internal']),
+      (err) => err instanceof PlaygroundError && err.code === 'invalid_option' && err.exitCode === EXIT_CODES.VALIDATION
+    );
+  });
+
+  it('prints sync --help and rejects sync without --remote-mount', async () => {
+    const helpRun = await captureLogs(() => run(['sync', '--help'], { env: {} }));
+    assert.equal(helpRun.result, EXIT_CODES.OK);
+    assert.match(helpRun.output, /cms-playground sync/);
+    assert.match(helpRun.output, /--remote-mount=/);
+    assert.match(helpRun.output, /--direction=/);
+
+    const helpJson = await captureLogs(() => run(['sync', '--help', '--json'], { env: {} }));
+    assert.equal(helpJson.result, EXIT_CODES.OK);
+    const parsed = JSON.parse(helpJson.output);
+    assert.equal(parsed.data.command, 'sync');
+    assert.ok(parsed.data.flags.some((f) => f.name === '--remote-mount'));
+
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-cli-sync-missing-'));
+    try {
+      await assert.rejects(
+        () => run(['sync', '--wp'], { cwd: workDir, env: {} }),
+        (err) => err instanceof PlaygroundError && err.code === 'missing_option' && err.exitCode === EXIT_CODES.VALIDATION
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });
