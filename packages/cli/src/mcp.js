@@ -4,6 +4,9 @@
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import {
+  EXIT_CODES,
+  PlaygroundError,
+  classifyError,
   getAdapter,
   listAdapters,
   parseMountSpec,
@@ -241,6 +244,28 @@ function appendLog(buffer, message) {
   }
 }
 
+function formatToolError(error, { cms = null } = {}) {
+  const classified = classifyError(error, { cms });
+  const code =
+    classified.code === 'unknown_error' && !(error instanceof PlaygroundError)
+      ? 'tool_error'
+      : classified.code;
+
+  const payload = {
+    error: classified.message,
+    code,
+    retryable: classified.retryable,
+    recovery: classified.recovery,
+    suggestions: classified.suggestions,
+  };
+
+  if (classified.pointer !== undefined) {
+    payload.pointer = classified.pointer;
+  }
+
+  return payload;
+}
+
 /**
  * Creates a stateful MCP server instance that manages PHP-WASM Playgrounds
  * and speaks JSON-RPC 2.0 over stdio.
@@ -262,23 +287,39 @@ export function createMcpServer(deps = {}) {
 
   function requireAdapter(cmsName) {
     if (!cmsName || typeof cmsName !== 'string') {
-      throw new Error('Parameter "cms" is required.');
+      throw new PlaygroundError('Parameter "cms" is required.', {
+        code: 'missing_cms',
+        exitCode: EXIT_CODES.VALIDATION,
+        suggestions: ['Call list_adapters and pass one of the registered CMS adapter names.'],
+      });
     }
     const adapter = getAdapterImpl(cmsName);
     if (!adapter) {
       const available = listAdaptersImpl().map((a) => a.name).join(', ');
-      throw new Error(`Unknown CMS adapter "${cmsName}". Available: ${available}`);
+      throw new PlaygroundError(`Unknown CMS adapter "${cmsName}". Available: ${available}`, {
+        code: 'unknown_cms',
+        exitCode: EXIT_CODES.VALIDATION,
+        suggestions: [`Call list_adapters or pass one of: ${available}`],
+      });
     }
     return adapter;
   }
 
   function requireInstance(id) {
     if (!id || typeof id !== 'string') {
-      throw new Error('Parameter "id" is required.');
+      throw new PlaygroundError('Parameter "id" is required.', {
+        code: 'missing_option',
+        exitCode: EXIT_CODES.VALIDATION,
+        suggestions: ['Pass the instance id returned by start_playground.'],
+      });
     }
     const entry = instances.get(id);
     if (!entry) {
-      throw new Error(`No running Playground instance found with id "${id}".`);
+      throw new PlaygroundError(`No running Playground instance found with id "${id}".`, {
+        code: 'instance_not_found',
+        exitCode: EXIT_CODES.NOT_FOUND,
+        suggestions: ['Start an instance with start_playground first.'],
+      });
     }
     return entry;
   }
@@ -379,7 +420,11 @@ export function createMcpServer(deps = {}) {
       case 'run_blueprint': {
         const adapter = requireAdapter(args.cms);
         if (!args.blueprint || typeof args.blueprint !== 'string') {
-          throw new Error('Parameter "blueprint" is required.');
+          throw new PlaygroundError('Parameter "blueprint" is required.', {
+            code: 'missing_option',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: ['Pass a Blueprint JSON file path or HTTP(S) URL in "blueprint".'],
+          });
         }
         const logs = [];
         const result = await runBlueprintHeadlessImpl({
@@ -408,7 +453,11 @@ export function createMcpServer(deps = {}) {
 
       case 'run_cms_cli': {
         if (!Array.isArray(args.args)) {
-          throw new Error('Parameter "args" must be an array of strings.');
+          throw new PlaygroundError('Parameter "args" must be an array of strings.', {
+            code: 'invalid_option',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: ['Pass "args" as an array of CLI argument strings, e.g. ["user:list"].'],
+          });
         }
         const cliArgs = args.args.map(String);
         const logs = [];
@@ -423,8 +472,13 @@ export function createMcpServer(deps = {}) {
           if (args.cms) {
             const requested = requireAdapter(args.cms);
             if (requested.name !== entry.cms) {
-              throw new Error(
-                `Instance "${entry.id}" runs "${entry.cms}", not "${requested.name}".`
+              throw new PlaygroundError(
+                `Instance "${entry.id}" runs "${entry.cms}", not "${requested.name}".`,
+                {
+                  code: 'invalid_option',
+                  exitCode: EXIT_CODES.VALIDATION,
+                  suggestions: [`Omit "cms" or pass cms: "${entry.cms}" for instance "${entry.id}".`],
+                }
               );
             }
           }
@@ -503,7 +557,11 @@ export function createMcpServer(deps = {}) {
           });
           targetUrl = `${ephemeralInstance.url}${reqPath}`;
         } else {
-          throw new Error('Provide either "id" (running instance) or "cms" (ephemeral fetch).');
+          throw new PlaygroundError('Provide either "id" (running instance) or "cms" (ephemeral fetch).', {
+            code: 'missing_option',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: ['Pass "id" from start_playground or "cms" for a one-shot fetch.'],
+          });
         }
 
         try {
@@ -638,6 +696,8 @@ export function createMcpServer(deps = {}) {
           },
         };
       } catch (error) {
+        const cmsContext = typeof toolArgs?.cms === 'string' ? toolArgs.cms : null;
+        const errorPayload = formatToolError(error, { cms: cmsContext });
         return {
           jsonrpc: '2.0',
           id,
@@ -645,14 +705,7 @@ export function createMcpServer(deps = {}) {
             content: [
               {
                 type: 'text',
-                text: JSON.stringify(
-                  {
-                    error: error?.message ?? String(error),
-                    code: error?.code ?? 'tool_error',
-                  },
-                  null,
-                  2
-                ),
+                text: JSON.stringify(errorPayload, null, 2),
               },
             ],
             isError: true,

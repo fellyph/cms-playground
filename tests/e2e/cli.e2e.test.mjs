@@ -884,6 +884,18 @@ describe('CLI E2E: local stdio MCP server (cms-playground mcp)', () => {
         const parsedStdout = JSON.parse(cliPayload.stdout);
         assert.equal(parsedStdout.entrypoint, 'cli/joomla.php');
         assert.deepEqual(parsedStdout.args, ['user:list']);
+
+        const badPhpRes = await sendRequest(7, 'tools/call', {
+          name: 'start_playground',
+          arguments: { cms: 'joomla', site: tmp.dir, php: '7.4' },
+        });
+        assert.equal(badPhpRes.result.isError, true);
+        const badPhpPayload = JSON.parse(badPhpRes.result.content[0].text);
+        assert.equal(badPhpPayload.code, 'invalid_php_version');
+        assert.equal(badPhpPayload.retryable, false);
+        assert.equal(typeof badPhpPayload.recovery, 'string');
+        assert.ok(badPhpPayload.recovery.includes('--php='));
+        assert.ok(Array.isArray(badPhpPayload.suggestions) && badPhpPayload.suggestions.length > 0);
       } finally {
         // Close stdin without calling stop_playground to verify automatic cleanup.
         child.stdin.end();
