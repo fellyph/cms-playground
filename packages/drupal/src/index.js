@@ -5,11 +5,13 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   DOCUMENT_ROOT,
+  extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
   runPhpCode,
+  toCookieHeader,
 } from '@cms-playground/core';
 
 const DRUPAL_VERSION_RE = /^(latest|default|[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9.]+)?)$/;
@@ -446,6 +448,52 @@ export const drupalAdapter = {
 
   detectAutoMount(dir) {
     return detectDrupalAutoMount(dir);
+  },
+
+  async autoLogin({ dispatch, url, username, password }) {
+    const host = new URL(url).host;
+    const formGet = await dispatch({
+      url: '/user/login',
+      method: 'GET',
+      headers: { host },
+    });
+    const html = Buffer.from(formGet.body ?? []).toString('utf8');
+    const getCookies = extractSetCookies(formGet.headers);
+    const buildIdMatch =
+      html.match(/name=["']form_build_id["'][^>]*value=["']([^"']+)["']/i) ??
+      html.match(/value=["']([^"']+)["'][^>]*name=["']form_build_id["']/i);
+
+    const params = new URLSearchParams({
+      name: username,
+      pass: password,
+      form_id: 'user_login_form',
+      op: 'Log in',
+    });
+    if (buildIdMatch?.[1]) {
+      params.set('form_build_id', buildIdMatch[1]);
+    }
+
+    const postRes = await dispatch({
+      url: '/user/login',
+      method: 'POST',
+      headers: {
+        host,
+        'content-type': 'application/x-www-form-urlencoded',
+        ...(getCookies.length ? { cookie: toCookieHeader(getCookies) } : {}),
+      },
+      body: Buffer.from(params.toString(), 'utf8'),
+    });
+
+    const postCookies = extractSetCookies(postRes.headers);
+    const location =
+      (Array.isArray(postRes.headers?.location) ? postRes.headers.location[0] : postRes.headers?.location) ??
+      '/admin/content';
+
+    return {
+      status: 302,
+      location,
+      cookies: [...getCookies, ...postCookies],
+    };
   },
 };
 

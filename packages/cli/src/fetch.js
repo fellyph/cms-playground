@@ -18,15 +18,21 @@ function normalizeHeaders(rawHeaders = {}) {
   return out;
 }
 
-async function dispatchWithRedirects(instance, initialPath) {
+async function dispatchWithRedirects(instance, initialPath, { method = 'GET', headers: requestHeaders = {}, body = null } = {}) {
   const origin = new URL(instance.url);
   let currentPath = initialPath;
+  let currentMethod = method;
+  let currentBody = body;
 
   for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+    const canSendBody = !['GET', 'HEAD'].includes(currentMethod) && currentBody !== null && currentBody !== undefined;
     const dispatched = await instance.dispatch({
       url: currentPath,
-      method: 'GET',
-      headers: { host: origin.host },
+      method: currentMethod,
+      headers: { host: origin.host, ...requestHeaders },
+      ...(canSendBody
+        ? { body: typeof currentBody === 'string' ? Buffer.from(currentBody, 'utf8') : currentBody }
+        : {}),
     });
     const headers = normalizeHeaders(dispatched.headers);
     const isRedirect =
@@ -49,6 +55,10 @@ async function dispatchWithRedirects(instance, initialPath) {
         headers,
         rawBytes: Buffer.from(dispatched.body ?? []),
       };
+    }
+    if (dispatched.status === 303 || ((dispatched.status === 301 || dispatched.status === 302) && currentMethod === 'POST')) {
+      currentMethod = 'GET';
+      currentBody = null;
     }
     currentPath = `${nextUrl.pathname}${nextUrl.search}`;
   }
@@ -110,9 +120,13 @@ export function summarizeHtmlBody(bodyText, { maxExcerptChars = 400 } = {}) {
 export async function fetchPlaygroundPage({
   adapter,
   path = '/',
+  method = 'GET',
+  requestHeaders = {},
+  requestBody = null,
   version = null,
   phpVersion = null,
   site = null,
+  reset = false,
   mountsBeforeInstall = [],
   mounts = [],
   autoMount = null,
@@ -121,6 +135,7 @@ export async function fetchPlaygroundPage({
   quiet = false,
   showStatus = false,
   showHeaders = false,
+  showBody = false,
   summary = false,
   outputPath = null,
   verifyStatus = null,
@@ -133,6 +148,10 @@ export async function fetchPlaygroundPage({
     typeof path === 'string' && path.length > 0
       ? (path.startsWith('/') ? path : `/${path}`)
       : '/';
+  const normalizedMethod = String(method || 'GET').toUpperCase();
+  const sanitizedHeaders = Object.fromEntries(
+    Object.entries(requestHeaders ?? {}).map(([k, v]) => [String(k).toLowerCase(), String(v)])
+  );
 
   const useInProcessDispatch = startPlaygroundImpl === startPlayground && fetchImpl === globalThis.fetch;
 
@@ -144,6 +163,7 @@ export async function fetchPlaygroundPage({
     host: '127.0.0.1',
     ...(useInProcessDispatch ? { listen: false } : {}),
     site,
+    reset,
     mountsBeforeInstall,
     mounts,
     autoMount,
@@ -160,10 +180,18 @@ export async function fetchPlaygroundPage({
     let headers;
 
     if (useInProcessDispatch && typeof instance.dispatch === 'function') {
-      ({ status, statusText, rawBytes, headers } = await dispatchWithRedirects(instance, normalizedPath));
+      ({ status, statusText, rawBytes, headers } = await dispatchWithRedirects(instance, normalizedPath, {
+        method: normalizedMethod,
+        headers: sanitizedHeaders,
+        body: requestBody,
+      }));
     } else {
+      const canSendBody =
+        !['GET', 'HEAD'].includes(normalizedMethod) && requestBody !== null && requestBody !== undefined;
       const res = await fetchImpl(`${instance.url}${normalizedPath}`, {
-        method: 'GET',
+        method: normalizedMethod,
+        ...(Object.keys(sanitizedHeaders).length > 0 ? { headers: sanitizedHeaders } : {}),
+        ...(canSendBody ? { body: requestBody } : {}),
       });
       status = res.status;
       statusText = res.statusText;
@@ -185,10 +213,12 @@ export async function fetchPlaygroundPage({
       version: instance.version,
       phpVersion: instance.phpVersion,
       path: normalizedPath,
+      ...(normalizedMethod !== 'GET' ? { method: normalizedMethod } : {}),
       status,
       statusText,
       ...(showHeaders ? { headers } : {}),
       bytes: rawBytes.length,
+      ...(showBody ? { body: bodyText } : {}),
       ...(bodySummary ? { title: bodySummary.title, excerpt: bodySummary.excerpt } : {}),
       ...(outputPath ? { output: outputPath } : {}),
       phpErrors,
@@ -222,7 +252,7 @@ export async function fetchPlaygroundPage({
       );
     }
 
-    return { result, showStatus, showHeaders };
+    return { result, bodyText, showStatus, showHeaders, showBody };
   } finally {
     await instance.close();
   }

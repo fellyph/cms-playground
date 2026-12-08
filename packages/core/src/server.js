@@ -860,10 +860,18 @@ export async function startPlayground({
   autoMount = null,
   blueprintSource = null,
   publishStatic: publishStaticOptions = null,
+  autoLogin = false,
   verbosity = 'normal',
   quiet = false,
   log = (msg) => console.log(msg),
 } = {}) {
+  if (autoLogin && typeof adapter?.autoLogin !== 'function') {
+    throw new PlaygroundError(`${adapter?.label ?? 'This CMS'} adapter does not support --login auto-login`, {
+      code: 'unsupported_operation',
+      exitCode: EXIT_CODES.VALIDATION,
+      suggestions: ['Start without --login and sign in manually with the printed Admin URL and credentials.'],
+    });
+  }
   const publishConfig = publishStaticOptions
     ? {
         outputDir: typeof publishStaticOptions === 'string'
@@ -1037,9 +1045,52 @@ export async function startPlayground({
       const started = performance.now();
 
       try {
+        const parsedUrl = new URL(request.url, boundUrl);
+
+        if (autoLogin && (parsedUrl.pathname === '/__login' || parsedUrl.pathname === '/__login/')) {
+          if (request.method !== 'GET' && request.method !== 'HEAD') {
+            response.statusCode = 405;
+            response.setHeader('allow', 'GET, HEAD');
+            response.end('Method Not Allowed');
+            return;
+          }
+
+          const effectiveUsername = info.username ?? 'admin';
+          const effectivePassword = info.password ?? password;
+          if (!effectivePassword || effectivePassword === '(unchanged)') {
+            response.statusCode = 400;
+            response.setHeader('content-type', 'text/plain; charset=utf-8');
+            response.end('Auto-login is unavailable for unmanaged --site directories without generated credentials.\n');
+            return;
+          }
+
+          const loginRes = await adapter.autoLogin({
+            dispatch,
+            url: boundUrl,
+            username: effectiveUsername,
+            password: effectivePassword,
+            php,
+            documentRoot: DOCUMENT_ROOT,
+          });
+
+          if (loginRes?.cookies?.length) {
+            response.setHeader('set-cookie', loginRes.cookies);
+          }
+          if (loginRes?.location) {
+            response.setHeader('location', loginRes.location);
+          }
+          for (const [k, v] of Object.entries(loginRes?.headers ?? {})) {
+            response.setHeader(k, v);
+          }
+
+          response.statusCode = loginRes?.status ?? 302;
+          response.end(request.method === 'HEAD' ? undefined : (loginRes?.body ?? ''));
+          statusLog(`${request.method} /__login ${response.statusCode} ${Math.round(performance.now() - started)} ms`);
+          return;
+        }
+
         // Control endpoint for on-demand static publishing when --publish-static is active.
         if (publishConfig) {
-          const parsedUrl = new URL(request.url, boundUrl);
           if (parsedUrl.pathname === '/__publish' || parsedUrl.pathname === '/__publish/') {
             if (request.method === 'GET') {
               const payload = JSON.stringify({
@@ -1193,6 +1244,7 @@ export async function startPlayground({
       port: boundPort,
       adminUrl: `${boundUrl}${adapter.adminPath ?? '/'}`,
       landingUrl: `${boundUrl}${landingPage}`,
+      loginUrl: autoLogin ? `${boundUrl}/__login` : null,
       publishUrl: publishConfig ? `${boundUrl}/__publish` : null,
       publishOutputDir: publishConfig ? resolve(publishConfig.outputDir) : null,
       username: info.username ?? 'admin',

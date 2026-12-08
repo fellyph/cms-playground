@@ -137,6 +137,7 @@ describe('@cms-playground/cli UI banners, list, cache, and error renderers', () 
       version: '13.4',
       phpVersion: '8.4',
       mounts: [{ hostPath: '/tmp/ext', vfsPath: '/var/www/html/ext' }],
+      loginUrl: 'http://127.0.0.1:8790/__login',
       publishUrl: 'http://127.0.0.1:8790/__publish',
       publishOutputDir: '/tmp/dist',
     };
@@ -159,6 +160,7 @@ describe('@cms-playground/cli UI banners, list, cache, and error renderers', () 
     assert.ok(plain.includes('SiteDir: /tmp/my-site'));
     assert.ok(plain.includes('Mounts:  /tmp/ext -> /var/www/html/ext'));
     assert.ok(plain.includes('Publish: POST http://127.0.0.1:8790/__publish -> /tmp/dist'));
+    assert.ok(plain.includes('Auto-login: http://127.0.0.1:8790/__login'));
     assert.ok(plain.includes('Tip: Fresh TYPO3 installs return 404'));
 
     const colored = renderStartBanner({
