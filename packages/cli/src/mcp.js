@@ -17,6 +17,7 @@ import {
 } from '@cms-playground/core';
 import { loadDocsCatalog, queryDocs } from './docs.js';
 import { buildCliMap } from './map.js';
+import { summarizeHtmlBody } from './fetch.js';
 
 export const MCP_SERVER_INFO = Object.freeze({
   name: 'cms-playground',
@@ -228,6 +229,15 @@ export const MCP_TOOLS = Object.freeze([
         autoMount: { oneOf: [{ type: 'boolean' }, { type: 'string' }] },
         mounts: { type: 'array', items: { type: 'string' }, description: 'Host:VFS mounts applied after configure (ephemeral mode).' },
         mountsBeforeInstall: { type: 'array', items: { type: 'string' }, description: 'Host:VFS mounts applied before configure (ephemeral mode).' },
+        format: {
+          type: 'string',
+          enum: ['full', 'summary'],
+          description: 'Response detail: "full" (default, raw body) or "summary" (title and bounded excerpt without raw HTML).',
+        },
+        includeHeaders: {
+          type: 'boolean',
+          description: 'Include HTTP response headers (defaults to true in "full" mode, false in "summary" mode).',
+        },
       },
       additionalProperties: false,
     },
@@ -725,6 +735,26 @@ export function createMcpServer(deps = {}) {
           const truncated = rawBytes.length > MAX_FETCH_BODY_BYTES;
           const bodyText = rawBytes.subarray(0, MAX_FETCH_BODY_BYTES).toString('utf8');
           const phpErrors = extractPhpErrors(bodyText);
+          const format = args.format === 'summary' ? 'summary' : 'full';
+          const includeHeaders =
+            args.includeHeaders !== undefined ? Boolean(args.includeHeaders) : format === 'full';
+          const headers = Object.fromEntries(res.headers.entries());
+
+          if (format === 'summary') {
+            const { title, excerpt } = summarizeHtmlBody(bodyText);
+            return {
+              url: targetUrl,
+              path: reqPath,
+              method,
+              status: res.status,
+              statusText: res.statusText,
+              ...(includeHeaders ? { headers } : {}),
+              bytes: rawBytes.length,
+              title,
+              excerpt,
+              phpErrors,
+            };
+          }
 
           return {
             url: targetUrl,
@@ -732,7 +762,7 @@ export function createMcpServer(deps = {}) {
             method,
             status: res.status,
             statusText: res.statusText,
-            headers: Object.fromEntries(res.headers.entries()),
+            ...(includeHeaders ? { headers } : {}),
             bytes: rawBytes.length,
             truncated,
             body: bodyText,

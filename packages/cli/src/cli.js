@@ -13,9 +13,15 @@ export {
 } from './runner.js';
 export { initAgentsFile } from './agents-init.js';
 export { formatDocsText, loadDocsCatalog, queryDocs } from './docs.js';
-export { extractPhpErrors, fetchPlaygroundPage } from './fetch.js';
+export { extractPhpErrors, fetchPlaygroundPage, summarizeHtmlBody } from './fetch.js';
 export { buildCliMap, buildCliPaths } from './map.js';
 export { MCP_TOOLS, createMcpServer, runMcpServer } from './mcp.js';
+export {
+  PROJECT_CONFIG_FILENAME,
+  findProjectConfigPath,
+  loadProjectConfig,
+  validateProjectConfig,
+} from './project-config.js';
 export {
   CMS_BRANDS,
   formatError,

@@ -549,4 +549,54 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
 
     await server.closeAll();
   });
+
+  it('supports format="summary" and includeHeaders in fetch_page while keeping format="full" default', async () => {
+    const { deps } = createMockDeps();
+    const html = '<html><head><title>Home &amp; Portal</title></head><body><script>ignore()</script><h1>Dashboard</h1><p>Ready to test.</p></body></html>';
+    const server = createMcpServer({
+      ...deps,
+      fetchImpl: async () => ({
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+        arrayBuffer: async () => Buffer.from(html),
+      }),
+    });
+
+    const call = async (id, name, args = {}) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.equal(res.result.isError, false, res.result.content[0].text);
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    const started = await call(1, 'start_playground', { cms: 'joomla' });
+
+    const summary = await call(2, 'fetch_page', { id: started.id, path: '/', format: 'summary' });
+    assert.equal(summary.status, 200);
+    assert.equal(summary.title, 'Home & Portal');
+    assert.equal(summary.excerpt, 'Dashboard Ready to test.');
+    assert.equal(summary.body, undefined);
+    assert.equal(summary.headers, undefined);
+    assert.equal(summary.bytes, Buffer.byteLength(html));
+    assert.deepEqual(summary.phpErrors, []);
+
+    const summaryWithHeaders = await call(3, 'fetch_page', {
+      id: started.id,
+      path: '/',
+      format: 'summary',
+      includeHeaders: true,
+    });
+    assert.equal(summaryWithHeaders.headers['content-type'], 'text/html; charset=utf-8');
+
+    const fullDefault = await call(4, 'fetch_page', { id: started.id, path: '/' });
+    assert.equal(fullDefault.body, html);
+    assert.equal(fullDefault.headers['content-type'], 'text/html; charset=utf-8');
+
+    await server.closeAll();
+  });
 });

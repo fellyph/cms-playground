@@ -7,11 +7,14 @@ import { describe, it } from 'node:test';
 import {
   CORE_STEPS,
   DOCUMENT_ROOT,
+  EXIT_CODES,
+  PlaygroundError,
   bootPhp,
   loadBlueprint,
   packZip,
   resolveVfsPath,
   runBlueprint,
+  validateBlueprintSteps,
 } from '../src/index.js';
 
 describe('@cms-playground/core blueprints', () => {
@@ -146,5 +149,65 @@ describe('@cms-playground/core blueprints', () => {
       });
       rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  it('validateBlueprintSteps validates step names, required fields, VFS paths, and sets JSON pointers before boot', () => {
+    const adapterSteps = { customStep: async () => {} };
+    const adapterStepSchemas = {
+      customStep: { requiredFields: ['title'], optionalFields: [] },
+    };
+
+    assert.equal(
+      validateBlueprintSteps(
+        {
+          steps: [
+            { step: 'mkdir', path: 'sub' },
+            { step: 'writeFile', path: 'sub/a.txt', data: 'hi' },
+            { step: 'runPHP', code: 'echo 1;' },
+            { step: 'unzip', url: './a.zip', to: 'sub' },
+            { step: 'customStep', title: 'Hello' },
+          ],
+        },
+        { adapterSteps, adapterStepSchemas }
+      ),
+      5
+    );
+
+    assert.throws(
+      () => validateBlueprintSteps({ steps: [{ step: 'typoStep' }] }),
+      (err) =>
+        err instanceof PlaygroundError &&
+        err.code === 'invalid_blueprint_step' &&
+        err.exitCode === EXIT_CODES.VALIDATION &&
+        err.pointer === '/steps/0/step'
+    );
+
+    assert.throws(
+      () =>
+        validateBlueprintSteps(
+          { steps: [{ step: 'mkdir', path: 'ok' }, { step: 'customStep' }] },
+          { adapterSteps, adapterStepSchemas }
+        ),
+      (err) =>
+        err instanceof PlaygroundError &&
+        err.code === 'invalid_blueprint_step' &&
+        err.pointer === '/steps/1/title'
+    );
+
+    assert.throws(
+      () => validateBlueprintSteps({ steps: [{ step: 'writeFile', path: '../escape.php', data: 'x' }] }),
+      (err) =>
+        err instanceof PlaygroundError &&
+        err.code === 'invalid_blueprint_step' &&
+        err.pointer === '/steps/0/path'
+    );
+
+    assert.throws(
+      () => validateBlueprintSteps({ steps: [{ step: 'runPHP', code: '' }] }),
+      (err) =>
+        err instanceof PlaygroundError &&
+        err.code === 'invalid_blueprint_step' &&
+        err.pointer === '/steps/0/code'
+    );
   });
 });
