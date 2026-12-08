@@ -684,6 +684,66 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
     }
   });
 
+  it('supports --port=0 with atomic --ready-file=<path> receipt and removes ready file on shutdown', async () => {
+    const tmp = createTempDir('e2e-ready-file-');
+    try {
+      const siteDir = join(tmp.dir, 'site');
+      const readyFile = join(tmp.dir, 'receipts', 'ready.json');
+      mkdirSync(siteDir, { recursive: true });
+      createMockJoomlaSite(siteDir);
+
+      const child = spawn(
+        process.execPath,
+        [CLI_BIN, 'start', '--joomla', `--site=${siteDir}`, '--port=0', `--ready-file=${readyFile}`, '--quiet'],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+
+      let stderr = '';
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+
+      const exitPromise = new Promise((resolveExit) => {
+        child.once('exit', (code, signal) => resolveExit({ code, signal }));
+      });
+
+      let exit = null;
+      try {
+        let receipt = null;
+        const deadline = Date.now() + 15_000;
+        while (Date.now() < deadline) {
+          if (existsSync(readyFile)) {
+            receipt = JSON.parse(readFileSync(readyFile, 'utf8'));
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+
+        assert.ok(receipt, `Expected ready-file ${readyFile} to be written. STDERR:\n${stderr}`);
+        assert.equal(receipt.cms, 'joomla');
+        assert.ok(Number.isInteger(receipt.port) && receipt.port > 0);
+        assert.equal(receipt.host, '127.0.0.1');
+        assert.equal(receipt.url, `http://127.0.0.1:${receipt.port}`);
+        assert.equal(receipt.adminUrl, `${receipt.url}/administrator/`);
+        assert.equal(receipt.pid, child.pid);
+
+        const res = await fetch(`${receipt.url}/`);
+        assert.equal(res.status, 200);
+        assert.equal((await res.json()).cms, 'joomla-fixture');
+      } finally {
+        child.kill('SIGTERM');
+        exit = await exitPromise;
+        assertStoppedCleanly(exit, 'SIGTERM');
+      }
+
+      if (process.platform !== 'win32' || exit?.code === 0) {
+        assert.equal(existsSync(readyFile), false, 'Expected ready-file to be cleaned up on graceful shutdown');
+      }
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
   it('emits structured JSON errors on stderr with classified exit codes (2, 20, 30, 40)', async () => {
     // Exit 2: validation error on unknown flag
     const badFlag = await runCliProcess(['start', '--joomla', '--nope', '--json']);
@@ -1105,6 +1165,28 @@ describe('CLI E2E: fetch one-shot HTTP verification', () => {
       ]);
       assert.notEqual(phpErrRes.exitCode, 0);
       assert.equal(JSON.parse(phpErrRes.stderr.trim()).error.code, 'php_error_detected');
+
+      // --status prints only HTTP status line, and --body prints response body to stdout.
+      const statusOnlyRes = await runCliProcess([
+        'fetch',
+        '/php-warning.php',
+        '--joomla',
+        `--site=${siteDir}`,
+        '--status',
+      ]);
+      assert.equal(statusOnlyRes.exitCode, 0, statusOnlyRes.stderr);
+      assert.equal(statusOnlyRes.stdout.trim(), 'HTTP 200 OK');
+      assert.equal(statusOnlyRes.stderr.includes('PHP errors detected'), false);
+
+      const bodyRes = await runCliProcess([
+        'fetch',
+        '/',
+        '--joomla',
+        `--site=${siteDir}`,
+        '--body',
+      ]);
+      assert.equal(bodyRes.exitCode, 0, bodyRes.stderr);
+      assert.equal(JSON.parse(bodyRes.stdout.trim()).cms, 'joomla-fixture');
     } finally {
       tmp.cleanup();
     }

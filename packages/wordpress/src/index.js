@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   DOCUMENT_ROOT,
+  extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   phpSingleQuote,
@@ -343,6 +344,38 @@ require_once ABSPATH . 'wp-settings.php';
 
   detectAutoMount(dir) {
     return detectWordPressAutoMount(dir);
+  },
+
+  async autoLogin({ dispatch, url, username, password }) {
+    const host = new URL(url).host;
+    const params = new URLSearchParams({
+      log: username,
+      pwd: password,
+      'wp-submit': 'Log In',
+      redirect_to: `${url}/wp-admin/`,
+      testcookie: '1',
+    });
+
+    const postRes = await dispatch({
+      url: '/wp-login.php',
+      method: 'POST',
+      headers: {
+        host,
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: 'wordpress_test_cookie=WP%20Cookie%20check',
+      },
+      body: Buffer.from(params.toString(), 'utf8'),
+    });
+
+    const location =
+      (Array.isArray(postRes.headers?.location) ? postRes.headers.location[0] : postRes.headers?.location) ??
+      '/wp-admin/';
+
+    return {
+      status: 302,
+      location,
+      cookies: extractSetCookies(postRes.headers),
+    };
   },
 };
 
