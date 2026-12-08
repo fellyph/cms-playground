@@ -132,6 +132,8 @@ npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --ve
 
 See [Blueprints](BLUEPRINTS.md) for all supported steps and examples.
 
+For CI workflows, see [GitHub Action (`action.yml`)](GITHUB-ACTION.md).
+
 ### Build a portable `.zip` snapshot
 
 Use `build-snapshot` to boot a CMS, optionally run a Blueprint, and export `/var/www/html` as a `.zip` archive:
