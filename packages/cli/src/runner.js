@@ -966,7 +966,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       url: instance.url,
       adminUrl: instance.adminUrl,
       port: instance.port,
-      host: options.host,
+      host: effectiveHostOption,
       ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
       username: instance.username,
       password: instance.password,
@@ -978,12 +978,20 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     };
 
     const readyFilePath = options.readyFile ? resolve(baseDir, options.readyFile) : null;
+    const cleanupReadyFile = () => {
+      if (readyFilePath) {
+        try {
+          rmSync(readyFilePath, { force: true });
+        } catch {}
+      }
+    };
     if (readyFilePath) {
       const readyDir = dirname(readyFilePath);
       mkdirSync(readyDir, { recursive: true });
       const tmpReadyPath = join(readyDir, `.cms-pg-ready-${process.pid}-${Date.now()}.tmp`);
       writeFileSync(tmpReadyPath, `${JSON.stringify(startReceipt, null, 2)}\n`, 'utf8');
       renameSync(tmpReadyPath, readyFilePath);
+      process.once('exit', cleanupReadyFile);
     }
 
     if (options.json) {
@@ -1001,11 +1009,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       try {
         await instance.close();
       } finally {
-        if (readyFilePath) {
-          try {
-            rmSync(readyFilePath, { force: true });
-          } catch {}
-        }
+        cleanupReadyFile();
         process.exit(EXIT_CODES.OK);
       }
     };

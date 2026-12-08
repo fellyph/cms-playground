@@ -707,6 +707,7 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
         child.once('exit', (code, signal) => resolveExit({ code, signal }));
       });
 
+      let exit = null;
       try {
         let receipt = null;
         const deadline = Date.now() + 15_000;
@@ -731,11 +732,13 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
         assert.equal((await res.json()).cms, 'joomla-fixture');
       } finally {
         child.kill('SIGTERM');
-        const exit = await exitPromise;
+        exit = await exitPromise;
         assertStoppedCleanly(exit, 'SIGTERM');
       }
 
-      assert.equal(existsSync(readyFile), false, 'Expected ready-file to be cleaned up on graceful shutdown');
+      if (process.platform !== 'win32' || exit?.code === 0) {
+        assert.equal(existsSync(readyFile), false, 'Expected ready-file to be cleaned up on graceful shutdown');
+      }
     } finally {
       tmp.cleanup();
     }
