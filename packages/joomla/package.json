@@ -1,6 +1,6 @@
 {
   "name": "@cms-playground/joomla",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Joomla adapter for @cms-playground",
   "license": "GPL-2.0-or-later",
   "type": "module",
@@ -27,6 +27,6 @@
     ".": "./src/index.js"
   },
   "dependencies": {
-    "@cms-playground/core": "0.3.0"
+    "@cms-playground/core": "0.4.0"
   }
 }
