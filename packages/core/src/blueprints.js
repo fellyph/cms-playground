@@ -213,6 +213,111 @@ function validateBlueprint(blueprint, source) {
   return blueprint;
 }
 
+const STRING_REQUIRED_STEP_FIELDS = Object.freeze({
+  runPHP: ['code'],
+  writeFile: ['path'],
+  mkdir: ['path'],
+  unzip: ['url'],
+});
+
+/**
+ * Validates all steps in a blueprint against core and adapter schemas before booting PHP-WASM.
+ */
+export function validateBlueprintSteps(
+  blueprint,
+  { adapterSteps = {}, adapterStepSchemas = {}, source = 'blueprint' } = {}
+) {
+  const steps = blueprint?.steps ?? [];
+  const knownSteps = new Set([
+    ...Object.keys(CORE_STEPS),
+    ...Object.keys(adapterSteps ?? {}),
+    ...Object.keys(adapterStepSchemas ?? {}),
+  ]);
+  const knownList = Array.from(knownSteps).join(', ');
+
+  for (const [index, step] of steps.entries()) {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) {
+      throw new PlaygroundError(`Invalid blueprint "${source}": step ${index + 1} must be an object`, {
+        code: 'invalid_blueprint_step',
+        exitCode: EXIT_CODES.VALIDATION,
+        pointer: formatJsonPointer('steps', index),
+      });
+    }
+
+    if (typeof step.step !== 'string' || !step.step.trim()) {
+      throw new PlaygroundError(`Blueprint step ${index + 1}: missing string "step" property`, {
+        code: 'invalid_blueprint_step',
+        exitCode: EXIT_CODES.VALIDATION,
+        pointer: formatJsonPointer('steps', index, 'step'),
+        suggestions: [`Specify a step name. Known steps: ${knownList}`],
+      });
+    }
+
+    if (!knownSteps.has(step.step)) {
+      throw new PlaygroundError(
+        `Blueprint step ${index + 1}: unknown step "${step.step}". Known steps: ${knownList}`,
+        {
+          code: 'invalid_blueprint_step',
+          exitCode: EXIT_CODES.VALIDATION,
+          pointer: formatJsonPointer('steps', index, 'step'),
+          suggestions: [`Known steps: ${knownList}`],
+        }
+      );
+    }
+
+    const schema = adapterStepSchemas?.[step.step] ?? CORE_STEP_SCHEMAS[step.step];
+    if (schema) {
+      for (const field of schema.requiredFields ?? []) {
+        const value = step[field];
+        const mustBeNonEmptyString = STRING_REQUIRED_STEP_FIELDS[step.step]?.includes(field);
+        const isMissing = mustBeNonEmptyString
+          ? typeof value !== 'string' || value.length === 0
+          : value === undefined || value === null;
+
+        if (isMissing) {
+          const qualifier = mustBeNonEmptyString ? 'a non-empty string ' : '';
+          throw new PlaygroundError(
+            `Blueprint step ${index + 1} (${step.step}): requires ${qualifier}"${field}" property`,
+            {
+              code: 'invalid_blueprint_step',
+              exitCode: EXIT_CODES.VALIDATION,
+              pointer: formatJsonPointer('steps', index, field),
+            }
+          );
+        }
+      }
+    }
+
+    if (step.step === 'writeFile' || step.step === 'mkdir') {
+      try {
+        resolveVfsPath('/var/www/html', step.path);
+      } catch (error) {
+        throw new PlaygroundError(error.message, {
+          code: 'invalid_blueprint_step',
+          exitCode: EXIT_CODES.VALIDATION,
+          pointer: formatJsonPointer('steps', index, 'path'),
+          cause: error,
+        });
+      }
+    }
+
+    if (step.step === 'unzip' && step.to !== undefined && step.to !== '') {
+      try {
+        resolveVfsPath('/var/www/html', step.to);
+      } catch (error) {
+        throw new PlaygroundError(error.message, {
+          code: 'invalid_blueprint_step',
+          exitCode: EXIT_CODES.VALIDATION,
+          pointer: formatJsonPointer('steps', index, 'to'),
+          cause: error,
+        });
+      }
+    }
+  }
+
+  return steps.length;
+}
+
 /**
  * Loads a blueprint JSON from a local file path or HTTP(S) URL.
  */
