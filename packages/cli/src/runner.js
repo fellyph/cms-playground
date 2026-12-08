@@ -115,6 +115,7 @@ Options:
   --php=<version>                PHP version (e.g. 8.3, 8.4, 8.5)
   --port=<number>                Local HTTP port (default: 8790, 0 for ephemeral)
   --host=<address>               Bind address (default: 127.0.0.1)
+  --workers=<n|auto>             Number of PHP-WASM request workers (default: 1, "auto" for min(6, cpus-1))
   --ready-file=<path>            Atomically write JSON ready receipt to <path> when listening
   --login                        Enable local /__login auto-login endpoint on start
   --open                         Open the local site (or /__login) URL in your default browser on start
@@ -250,6 +251,7 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     portExplicit: false,
     host: '127.0.0.1',
     hostExplicit: false,
+    workers: 1,
     readyFile: null,
     site: null,
     reset: false,
@@ -480,6 +482,26 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           options.host = nextValue();
           options.hostExplicit = true;
           break;
+        case 'workers': {
+          const rawWorkers = nextValue();
+          if (String(rawWorkers).trim().toLowerCase() === 'auto') {
+            options.workers = 'auto';
+          } else {
+            const parsedWorkers = Number(rawWorkers);
+            if (!Number.isInteger(parsedWorkers) || parsedWorkers < 1 || parsedWorkers > 32) {
+              throw new PlaygroundError(
+                `Invalid --workers value "${rawWorkers}". Expected an integer between 1 and 32, or "auto".`,
+                {
+                  code: 'invalid_option',
+                  exitCode: EXIT_CODES.VALIDATION,
+                  suggestions: ['Pass --workers=4, --workers=auto, or omit --workers for the default single worker.'],
+                }
+              );
+            }
+            options.workers = parsedWorkers;
+          }
+          break;
+        }
         case 'ready-file':
           options.readyFile = nextValue();
           break;
@@ -1010,6 +1032,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         blueprintSource: resolvedBlueprint,
         publishStatic: publishStaticConfig,
         autoLogin: options.login,
+        workers: options.workers,
         verbosity: options.verbosity,
         quiet: effectiveQuiet,
         log: effectiveQuiet ? () => {} : reporter.log,
@@ -1033,6 +1056,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       cms: adapter.name,
       version: instance.version,
       phpVersion: instance.phpVersion,
+      workers: instance.workers,
       mounts: instance.mounts,
       pid: process.pid,
     };

@@ -25,6 +25,12 @@ describe('WordPress live E2E', () => {
       const loginHtml = await loginRes.text();
       assert.match(loginHtml, /user_login/);
       assert.match(loginHtml, /wp-submit/);
+
+      const restRes = await fetch(`${server.url}/wp-json/wp/v2/posts`);
+      assert.equal(restRes.status, 200);
+      assert.match(restRes.headers.get('content-type') ?? '', /application\/json/i);
+      const posts = await restRes.json();
+      assert.ok(Array.isArray(posts) && posts.length >= 1, 'Expected /wp-json/wp/v2/posts to return JSON array of posts');
     } finally {
       const exit = await server.stop('SIGTERM');
       assert.equal(exit.code, 0);

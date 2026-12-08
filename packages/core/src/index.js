@@ -55,6 +55,7 @@ export {
   runCmsCli,
   startPlayground,
 } from './server.js';
+export { createWorkerPool, resolveWorkerCount } from './worker-pool.js';
 export {
   MANIFEST_FILENAME,
   buildManifest,
