@@ -936,7 +936,22 @@ describe('CLI E2E: local stdio MCP server (cms-playground mcp)', () => {
         child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
 
         const toolsRes = await sendRequest(2, 'tools/list');
-        assert.equal(toolsRes.result.tools.length, 7);
+        assert.equal(toolsRes.result.tools.length, 10);
+
+        const listEmptyRes = await sendRequest(21, 'tools/call', {
+          name: 'list_playgrounds',
+          arguments: {},
+        });
+        assert.equal(listEmptyRes.result.isError, false);
+        assert.deepEqual(JSON.parse(listEmptyRes.result.content[0].text).instances, []);
+
+        const docsRes = await sendRequest(22, 'tools/call', {
+          name: 'query_docs',
+          arguments: { query: 'adapter-steps', includeBlueprintSteps: true },
+        });
+        assert.equal(docsRes.result.isError, false);
+        const docsPayload = JSON.parse(docsRes.result.content[0].text);
+        assert.ok(Array.isArray(docsPayload.blueprintSteps) && docsPayload.blueprintSteps.length > 0);
 
         const startRes = await sendRequest(3, 'tools/call', {
           name: 'start_playground',
