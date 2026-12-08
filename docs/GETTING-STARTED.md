@@ -40,12 +40,14 @@ npx @cms-playground/cli list
 ```bash
 npx @cms-playground/cli start --joomla
 npx @cms-playground/cli start --joomla=5.4 --php=8.3 --port=8790
+npx @cms-playground/cli start --joomla --login --open
 ```
 
 When startup finishes, the CLI prints:
 - **Site URL** (e.g. `http://127.0.0.1:8790/`)
 - **Admin URL** (`http://127.0.0.1:8790/administrator/`)
 - **Generated Super User credentials** (`admin` / `<random password>`)
+- **Auto-login URL** (`http://127.0.0.1:8790/__login`, when `--login` is passed; `--open` launches it in your default browser outside CI/agent mode)
 
 ### Start a disposable WordPress site
 
@@ -130,6 +132,8 @@ npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --ve
 
 See [Blueprints](BLUEPRINTS.md) for all supported steps and examples.
 
+For CI workflows, see [GitHub Action (`action.yml`)](GITHUB-ACTION.md).
+
 ### Build a portable `.zip` snapshot
 
 Use `build-snapshot` to boot a CMS, optionally run a Blueprint, and export `/var/www/html` as a `.zip` archive:
@@ -150,6 +154,30 @@ npx @cms-playground/cli cli --joomla --site=./my-joomla-site -- cache:clean
 
 ---
 
+## Project Configuration (`.cms-playground.json`)
+
+Place a `.cms-playground.json` file at your project root so you can omit repeating CMS, PHP version, mounts, or Blueprint flags on every run:
+
+```json
+{
+  "cms": "joomla",
+  "version": "5.4",
+  "php": "8.4",
+  "blueprint": "./blueprint.json",
+  "autoMount": true
+}
+```
+
+The CLI walks upward from `--cwd` (or the current directory) to find `.cms-playground.json` and resolves options in this precedence order:
+
+1. Explicit CLI flags (`--joomla`, `--wp`, `--php`, `--blueprint`, `--port`, etc.)
+2. Environment variables (`CMS_PLAYGROUND_CMS`, `CMS_PLAYGROUND_VERSION`, `CMS_PLAYGROUND_PHP`, `CMS_PLAYGROUND_BLUEPRINT`)
+3. `.cms-playground.json` (with relative paths resolved from the config file's directory)
+
+Supported keys: `cms`, `version`, `php`, `blueprint`, `site`, `port`, `host`, `autoMount`, `mounts`, `mountsBeforeInstall`. Invalid or blank fields fail immediately with exit code `2`.
+
+---
+
 ## Command & Flag Reference
 
 | Command | Description |
@@ -163,6 +191,7 @@ npx @cms-playground/cli cli --joomla --site=./my-joomla-site -- cache:clean
 | `agents init` | Scaffold or idempotently update the `@cms-playground` guidance block in `AGENTS.md` |
 | `cache` | Inspect or clear the local CMS bundle cache (`path`, `ls`, `clear`) |
 | `mcp` | Start a local stdio MCP server for coding agents |
+| `doctor` | Run preflight checks for Node.js, PHP-WASM, cache, port, and `--auto-mount` |
 | `list` | Show registered CMS adapters and supported PHP versions |
 | `map` | Output a machine-readable catalog of commands, adapters, and Blueprint steps |
 
@@ -244,6 +273,14 @@ npx @cms-playground/cli mcp
 # Scaffold or update the @cms-playground block in AGENTS.md
 npx @cms-playground/cli agents init
 npx @cms-playground/cli agents init --dry-run --json
+
+# Run environment, port, and auto-mount preflight checks
+npx @cms-playground/cli doctor
+npx @cms-playground/cli doctor --json
+
+# Dry-run auto-mount or Blueprint validation without booting PHP-WASM
+npx @cms-playground/cli start --joomla --auto-mount --dry-run
+npx @cms-playground/cli run-blueprint --joomla --blueprint=./blueprint.json --dry-run
 ```
 
 ---

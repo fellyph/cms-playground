@@ -12,10 +12,24 @@ export {
   wantsJsonOutput,
 } from './runner.js';
 export { initAgentsFile } from './agents-init.js';
+export { formatDoctorText, probeTcpPort, runDoctorChecks } from './doctor.js';
 export { formatDocsText, loadDocsCatalog, queryDocs } from './docs.js';
-export { extractPhpErrors, fetchPlaygroundPage } from './fetch.js';
-export { buildCliMap, buildCliPaths } from './map.js';
+export { extractPhpErrors, fetchPlaygroundPage, summarizeHtmlBody } from './fetch.js';
+export {
+  buildCliMap,
+  buildCliPaths,
+  findCommandHelp,
+  renderCommandHelp,
+  renderGlobalHelp,
+} from './map.js';
 export { MCP_TOOLS, createMcpServer, runMcpServer } from './mcp.js';
+export { openInBrowser, resolveOpenCommand } from './open-browser.js';
+export {
+  PROJECT_CONFIG_FILENAME,
+  findProjectConfigPath,
+  loadProjectConfig,
+  validateProjectConfig,
+} from './project-config.js';
 export {
   CMS_BRANDS,
   formatError,

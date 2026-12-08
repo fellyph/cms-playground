@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
+  EXIT_CODES,
+  PlaygroundError,
   getAdapter,
   listAdapters,
   registerAdapter,
@@ -125,6 +127,9 @@ describe('@cms-playground/cli MCP server', () => {
       'list_adapters',
       'start_playground',
       'stop_playground',
+      'list_playgrounds',
+      'query_docs',
+      'publish_static',
       'run_blueprint',
       'run_cms_cli',
       'fetch_page',
@@ -367,5 +372,231 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
       unregisterAdapter(adapterName);
       rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  it('preserves PlaygroundError metadata (retryable, recovery, suggestions, pointer) and classifies system errors in tool error responses', async () => {
+    const { deps } = createMockDeps();
+    let startError = null;
+
+    const server = createMcpServer({
+      ...deps,
+      startPlaygroundImpl: async (opts) => {
+        if (startError) {
+          throw startError;
+        }
+        return deps.startPlaygroundImpl(opts);
+      },
+      runBlueprintHeadlessImpl: async () => {
+        throw new PlaygroundError('Blueprint step 1: unknown step "bogus"', {
+          code: 'invalid_blueprint_step',
+          exitCode: EXIT_CODES.VALIDATION,
+          retryable: false,
+          recovery: 'cms-playground docs adapter-steps',
+          suggestions: ['Known steps: runPHP, writeFile'],
+          pointer: '/steps/0/step',
+        });
+      },
+    });
+
+    const callTool = async (id, name, args) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.equal(res.result.isError, true);
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    // 1. Rich PlaygroundError preserves all structured metadata including pointer
+    const bpErr = await callTool(1, 'run_blueprint', { cms: 'joomla', blueprint: './bp.json' });
+    assert.deepEqual(bpErr, {
+      error: 'Blueprint step 1: unknown step "bogus"',
+      code: 'invalid_blueprint_step',
+      retryable: false,
+      recovery: 'cms-playground docs adapter-steps',
+      suggestions: ['Known steps: runPHP, writeFile'],
+      pointer: '/steps/0/step',
+    });
+
+    // 2. Raw EADDRINUSE gets classified with cms recovery command
+    startError = Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' });
+    const portErr = await callTool(2, 'start_playground', { cms: 'joomla' });
+    assert.equal(portErr.code, 'port_in_use');
+    assert.equal(portErr.retryable, false);
+    assert.equal(portErr.recovery, 'cms-playground start --joomla --port=0');
+    assert.ok(Array.isArray(portErr.suggestions) && portErr.suggestions.length > 0);
+    assert.equal(portErr.pointer, undefined);
+
+    // 3. Raw ECONNREFUSED gets classified as retryable network_error
+    startError = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const netErr = await callTool(3, 'start_playground', { cms: 'joomla' });
+    assert.equal(netErr.code, 'network_error');
+    assert.equal(netErr.retryable, true);
+    assert.ok(Array.isArray(netErr.suggestions) && netErr.suggestions.length > 0);
+
+    // 4. MCP validation error for unknown CMS exposes unknown_cms and suggestions
+    startError = null;
+    const cmsErr = await callTool(4, 'start_playground', { cms: 'unknowncms' });
+    assert.equal(cmsErr.code, 'unknown_cms');
+    assert.equal(cmsErr.retryable, false);
+    assert.ok(Array.isArray(cmsErr.suggestions) && cmsErr.suggestions.length > 0);
+
+    // 5. Plain unclassified Error keeps code: "tool_error" with empty recovery/suggestions
+    startError = new Error('unexpected failure');
+    const plainErr = await callTool(5, 'start_playground', { cms: 'joomla' });
+    assert.deepEqual(plainErr, {
+      error: 'unexpected failure',
+      code: 'tool_error',
+      retryable: false,
+      recovery: null,
+      suggestions: [],
+    });
+  });
+
+  it('supports list_playgrounds, query_docs, publish_static, and ephemeral fetch_page mounts', async () => {
+    const { deps } = createMockDeps();
+    let capturedFetchStart = null;
+    let capturedEphemeralPublish = null;
+    let instancePublishCalled = false;
+
+    const server = createMcpServer({
+      ...deps,
+      startPlaygroundImpl: async (opts) => {
+        capturedFetchStart = opts;
+        const base = await deps.startPlaygroundImpl(opts);
+        return {
+          ...base,
+          publish: async (pubOpts) => {
+            instancePublishCalled = true;
+            return {
+              target: pubOpts.target,
+              outputDir: pubOpts.outputDir,
+              pages: 2,
+              assets: 1,
+              filesWritten: 3,
+              filesDeleted: 0,
+              bytes: 512,
+              warnings: [],
+              errors: [],
+              manifest: { stats: { pages: 2 } },
+            };
+          },
+        };
+      },
+      publishStaticImpl: async (opts) => {
+        capturedEphemeralPublish = opts;
+        return {
+          target: opts.target,
+          outputDir: opts.outputDir,
+          pages: 1,
+          assets: 0,
+          filesWritten: 1,
+          filesDeleted: 0,
+          bytes: 120,
+          warnings: [],
+          errors: [],
+          manifest: { stats: { pages: 1 } },
+        };
+      },
+    });
+
+    const call = async (id, name, args = {}) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.equal(res.result.isError, false, res.result.content[0].text);
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    const emptyList = await call(1, 'list_playgrounds');
+    assert.deepEqual(emptyList.instances, []);
+
+    const started = await call(2, 'start_playground', { cms: 'joomla', site: './my-site' });
+    const activeList = await call(3, 'list_playgrounds');
+    assert.equal(activeList.instances.length, 1);
+    assert.equal(activeList.instances[0].id, started.id);
+    assert.equal(activeList.instances[0].cms, 'joomla');
+
+    const docs = await call(4, 'query_docs', { includeBlueprintSteps: true });
+    assert.equal(docs.mode, 'list');
+    assert.ok(Array.isArray(docs.topics) && docs.topics.length > 0);
+    assert.ok(Array.isArray(docs.blueprintSteps) && docs.blueprintSteps.length >= 4);
+
+    const instPub = await call(5, 'publish_static', { id: started.id, outputDir: './dist' });
+    assert.equal(instancePublishCalled, true);
+    assert.equal(instPub.filesWritten, 3);
+    assert.equal(instPub.manifest, undefined);
+
+    const ephPub = await call(6, 'publish_static', { cms: 'joomla', outputDir: './out', clean: true });
+    assert.equal(capturedEphemeralPublish.clean, true);
+    assert.equal(ephPub.filesWritten, 1);
+
+    await call(7, 'fetch_page', {
+      cms: 'joomla',
+      path: '/',
+      mounts: ['./a:/var/www/html/a'],
+      mountsBeforeInstall: ['./b:/var/www/html/b'],
+    });
+    assert.equal(capturedFetchStart.mounts.length, 1);
+    assert.equal(capturedFetchStart.mounts[0].vfsPath, '/var/www/html/a');
+    assert.equal(capturedFetchStart.mountsBeforeInstall.length, 1);
+    assert.equal(capturedFetchStart.mountsBeforeInstall[0].vfsPath, '/var/www/html/b');
+
+    await server.closeAll();
+  });
+
+  it('supports format="summary" and includeHeaders in fetch_page while keeping format="full" default', async () => {
+    const { deps } = createMockDeps();
+    const html = '<html><head><title>Home &amp; Portal</title></head><body><script>ignore()</script><h1>Dashboard</h1><p>Ready to test.</p></body></html>';
+    const server = createMcpServer({
+      ...deps,
+      fetchImpl: async () => ({
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+        arrayBuffer: async () => Buffer.from(html),
+      }),
+    });
+
+    const call = async (id, name, args = {}) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.equal(res.result.isError, false, res.result.content[0].text);
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    const started = await call(1, 'start_playground', { cms: 'joomla' });
+
+    const summary = await call(2, 'fetch_page', { id: started.id, path: '/', format: 'summary' });
+    assert.equal(summary.status, 200);
+    assert.equal(summary.title, 'Home & Portal');
+    assert.equal(summary.excerpt, 'Dashboard Ready to test.');
+    assert.equal(summary.body, undefined);
+    assert.equal(summary.headers, undefined);
+    assert.equal(summary.bytes, Buffer.byteLength(html));
+    assert.deepEqual(summary.phpErrors, []);
+
+    const summaryWithHeaders = await call(3, 'fetch_page', {
+      id: started.id,
+      path: '/',
+      format: 'summary',
+      includeHeaders: true,
+    });
+    assert.equal(summaryWithHeaders.headers['content-type'], 'text/html; charset=utf-8');
+
+    const fullDefault = await call(4, 'fetch_page', { id: started.id, path: '/' });
+    assert.equal(fullDefault.body, html);
+    assert.equal(fullDefault.headers['content-type'], 'text/html; charset=utf-8');
+
+    await server.closeAll();
   });
 });

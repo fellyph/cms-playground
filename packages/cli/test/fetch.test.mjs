@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { EXIT_CODES } from '@cms-playground/core';
 import { parseCliArgs } from '../src/cli.js';
-import { extractPhpErrors, fetchPlaygroundPage } from '../src/fetch.js';
+import { extractPhpErrors, fetchPlaygroundPage, summarizeHtmlBody } from '../src/fetch.js';
 
 const tempDirs = [];
 
@@ -164,5 +164,115 @@ describe('@cms-playground/cli fetch command', () => {
     );
 
     assert.equal(closeCount, 2);
+  });
+
+  it('forwards --reset, --method, --header, --data, and supports --body output', async () => {
+    const parsed = parseCliArgs([
+      'fetch',
+      '/api/items',
+      '--joomla',
+      '--site=./my-site',
+      '--reset',
+      '--body',
+      '--method=post',
+      '--header=Content-Type: application/json',
+      '--header=X-Test: one',
+      '--data={"name":"demo"}',
+    ]);
+
+    assert.equal(parsed.options.reset, true);
+    assert.equal(parsed.options.body, true);
+    assert.equal(parsed.options.method, 'POST');
+    assert.deepEqual(parsed.options.requestHeaders, {
+      'content-type': 'application/json',
+      'x-test': 'one',
+    });
+    assert.equal(parsed.options.data, '{"name":"demo"}');
+
+    assert.throws(
+      () => parseCliArgs(['fetch', '--joomla', '--header=InvalidHeader']),
+      (err) => err.exitCode === EXIT_CODES.VALIDATION
+    );
+    assert.throws(
+      () => parseCliArgs(['fetch', '--joomla', '--method=123']),
+      (err) => err.exitCode === EXIT_CODES.VALIDATION
+    );
+
+    let capturedStartOpts = null;
+    let capturedFetchOpts = null;
+
+    const { result, bodyText } = await fetchPlaygroundPage({
+      adapter: mockAdapter,
+      path: '/api/items',
+      method: parsed.options.method,
+      requestHeaders: parsed.options.requestHeaders,
+      requestBody: parsed.options.data,
+      site: './my-site',
+      reset: parsed.options.reset,
+      showBody: parsed.options.body,
+      log: () => {},
+      startPlaygroundImpl: async (opts) => {
+        capturedStartOpts = opts;
+        return {
+          url: 'http://127.0.0.1:9999',
+          version: '5.4',
+          phpVersion: '8.4',
+          close: async () => {},
+        };
+      },
+      fetchImpl: async (url, init) => {
+        capturedFetchOpts = { url, ...init };
+        return {
+          status: 201,
+          statusText: 'Created',
+          headers: new Headers({ 'content-type': 'application/json' }),
+          arrayBuffer: async () => Buffer.from('{"created":true}'),
+        };
+      },
+    });
+
+    assert.equal(capturedStartOpts.reset, true);
+    assert.equal(capturedFetchOpts.method, 'POST');
+    assert.equal(capturedFetchOpts.headers['x-test'], 'one');
+    assert.equal(capturedFetchOpts.body, '{"name":"demo"}');
+    assert.equal(result.method, 'POST');
+    assert.equal(result.body, '{"created":true}');
+    assert.equal(bodyText, '{"created":true}');
+  });
+
+  it('summarizes HTML title and bounded excerpt via summarizeHtmlBody and --summary', async () => {
+    const html = `<!doctype html><html><head><title>Joomla &amp; Demo</title><style>body{color:red}</style></head><body><script>var x=1;</script><h1>Welcome</h1><p>Hello ${'world '.repeat(100)}</p></body></html>`;
+    const summary = summarizeHtmlBody(html, { maxExcerptChars: 80 });
+    assert.equal(summary.title, 'Joomla & Demo');
+    assert.ok(summary.excerpt.startsWith('Welcome Hello world'));
+    assert.ok(summary.excerpt.endsWith('...'));
+    assert.equal(summary.excerpt.includes('color:red'), false);
+    assert.equal(summary.excerpt.includes('var x=1'), false);
+
+    const parsed = parseCliArgs(['fetch', '/', '--joomla', '--summary', '--json']);
+    assert.equal(parsed.options.summary, true);
+
+    const { result } = await fetchPlaygroundPage({
+      adapter: mockAdapter,
+      path: '/',
+      summary: true,
+      log: () => {},
+      startPlaygroundImpl: async () => ({
+        url: 'http://127.0.0.1:9999',
+        version: '5.4',
+        phpVersion: '8.4',
+        close: async () => {},
+      }),
+      fetchImpl: async () => ({
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'text/html' }),
+        arrayBuffer: async () => Buffer.from('<html><head><title>Test Page</title></head><body><p>Compact content</p></body></html>'),
+      }),
+    });
+
+    assert.equal(result.title, 'Test Page');
+    assert.equal(result.excerpt, 'Compact content');
+    assert.equal(result.status, 200);
   });
 });

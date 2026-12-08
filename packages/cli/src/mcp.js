@@ -4,13 +4,20 @@
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import {
+  EXIT_CODES,
+  PlaygroundError,
+  classifyError,
   getAdapter,
   listAdapters,
   parseMountSpec,
+  publishStatic,
   runBlueprintHeadless,
   runCmsCli,
   startPlayground,
 } from '@cms-playground/core';
+import { loadDocsCatalog, queryDocs } from './docs.js';
+import { buildCliMap } from './map.js';
+import { summarizeHtmlBody } from './fetch.js';
 
 export const MCP_SERVER_INFO = Object.freeze({
   name: 'cms-playground',
@@ -95,6 +102,58 @@ export const MCP_TOOLS = Object.freeze([
     },
   },
   {
+    name: 'list_playgrounds',
+    description: 'List all currently running managed Playground instances, URLs, and site paths.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'query_docs',
+    description:
+      'Search offline CMS Playground documentation and Blueprint step schemas without booting PHP-WASM.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional topic slug or search query (omit to list all topics).' },
+        all: { type: 'boolean', description: 'Return the full offline documentation catalog.' },
+        includeBlueprintSteps: {
+          type: 'boolean',
+          description: 'Include machine-readable core and adapter Blueprint step schemas.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'publish_static',
+    description:
+      'Crawl and export a static site from a running Playground instance (via id) or an ephemeral CMS instance (via cms).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Running instance id returned by start_playground.' },
+        cms: { type: 'string', description: 'CMS adapter name for a headless ephemeral publish when id is omitted.' },
+        outputDir: { type: 'string', description: 'Destination directory for static export (default "./dist").' },
+        target: { type: 'string', description: 'Static publish target name (default "local").' },
+        baseUrl: { type: 'string', description: 'Optional canonical production base URL for link rewriting.' },
+        clean: { type: 'boolean', description: 'Remove stale files from the previous publish manifest.' },
+        maxPages: { type: 'integer', minimum: 1, description: 'Maximum HTML pages to crawl (default 500).' },
+        exclude: { type: 'array', items: { type: 'string' }, description: 'URL prefixes to skip during crawl.' },
+        site: { type: 'string', description: 'Local site directory (ephemeral mode).' },
+        version: { type: 'string', description: 'CMS version (ephemeral mode).' },
+        php: { type: 'string', description: 'PHP version (ephemeral mode).' },
+        blueprint: { type: 'string', description: 'Blueprint file path or URL (ephemeral mode).' },
+        autoMount: { oneOf: [{ type: 'boolean' }, { type: 'string' }] },
+        mounts: { type: 'array', items: { type: 'string' } },
+        mountsBeforeInstall: { type: 'array', items: { type: 'string' } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'run_blueprint',
     description: 'Execute a Blueprint JSON file or URL headlessly in PHP-WASM without starting an HTTP server.',
     inputSchema: {
@@ -168,6 +227,17 @@ export const MCP_TOOLS = Object.freeze([
         php: { type: 'string', description: 'PHP version (ephemeral mode).' },
         blueprint: { type: 'string', description: 'Blueprint file path or URL (ephemeral mode).' },
         autoMount: { oneOf: [{ type: 'boolean' }, { type: 'string' }] },
+        mounts: { type: 'array', items: { type: 'string' }, description: 'Host:VFS mounts applied after configure (ephemeral mode).' },
+        mountsBeforeInstall: { type: 'array', items: { type: 'string' }, description: 'Host:VFS mounts applied before configure (ephemeral mode).' },
+        format: {
+          type: 'string',
+          enum: ['full', 'summary'],
+          description: 'Response detail: "full" (default, raw body) or "summary" (title and bounded excerpt without raw HTML).',
+        },
+        includeHeaders: {
+          type: 'boolean',
+          description: 'Include HTTP response headers (defaults to true in "full" mode, false in "summary" mode).',
+        },
       },
       additionalProperties: false,
     },
@@ -241,6 +311,28 @@ function appendLog(buffer, message) {
   }
 }
 
+function formatToolError(error, { cms = null } = {}) {
+  const classified = classifyError(error, { cms });
+  const code =
+    classified.code === 'unknown_error' && !(error instanceof PlaygroundError)
+      ? 'tool_error'
+      : classified.code;
+
+  const payload = {
+    error: classified.message,
+    code,
+    retryable: classified.retryable,
+    recovery: classified.recovery,
+    suggestions: classified.suggestions,
+  };
+
+  if (classified.pointer !== undefined) {
+    payload.pointer = classified.pointer;
+  }
+
+  return payload;
+}
+
 /**
  * Creates a stateful MCP server instance that manages PHP-WASM Playgrounds
  * and speaks JSON-RPC 2.0 over stdio.
@@ -253,6 +345,10 @@ export function createMcpServer(deps = {}) {
     startPlaygroundImpl = startPlayground,
     runBlueprintHeadlessImpl = runBlueprintHeadless,
     runCmsCliImpl = runCmsCli,
+    publishStaticImpl = publishStatic,
+    loadDocsCatalogImpl = loadDocsCatalog,
+    queryDocsImpl = queryDocs,
+    buildCliMapImpl = buildCliMap,
     fetchImpl = globalThis.fetch,
   } = deps;
 
@@ -262,23 +358,39 @@ export function createMcpServer(deps = {}) {
 
   function requireAdapter(cmsName) {
     if (!cmsName || typeof cmsName !== 'string') {
-      throw new Error('Parameter "cms" is required.');
+      throw new PlaygroundError('Parameter "cms" is required.', {
+        code: 'missing_cms',
+        exitCode: EXIT_CODES.VALIDATION,
+        suggestions: ['Call list_adapters and pass one of the registered CMS adapter names.'],
+      });
     }
     const adapter = getAdapterImpl(cmsName);
     if (!adapter) {
       const available = listAdaptersImpl().map((a) => a.name).join(', ');
-      throw new Error(`Unknown CMS adapter "${cmsName}". Available: ${available}`);
+      throw new PlaygroundError(`Unknown CMS adapter "${cmsName}". Available: ${available}`, {
+        code: 'unknown_cms',
+        exitCode: EXIT_CODES.VALIDATION,
+        suggestions: [`Call list_adapters or pass one of: ${available}`],
+      });
     }
     return adapter;
   }
 
   function requireInstance(id) {
     if (!id || typeof id !== 'string') {
-      throw new Error('Parameter "id" is required.');
+      throw new PlaygroundError('Parameter "id" is required.', {
+        code: 'missing_option',
+        exitCode: EXIT_CODES.VALIDATION,
+        suggestions: ['Pass the instance id returned by start_playground.'],
+      });
     }
     const entry = instances.get(id);
     if (!entry) {
-      throw new Error(`No running Playground instance found with id "${id}".`);
+      throw new PlaygroundError(`No running Playground instance found with id "${id}".`, {
+        code: 'instance_not_found',
+        exitCode: EXIT_CODES.NOT_FOUND,
+        suggestions: ['Start an instance with start_playground first.'],
+      });
     }
     return entry;
   }
@@ -376,10 +488,101 @@ export function createMcpServer(deps = {}) {
         return { stopped: [entry.id] };
       }
 
+      case 'list_playgrounds': {
+        return {
+          instances: Array.from(instances.values()).map((entry) => ({
+            id: entry.id,
+            cms: entry.cms,
+            label: entry.label,
+            version: entry.version,
+            phpVersion: entry.phpVersion,
+            url: entry.url,
+            adminUrl: entry.adminUrl,
+            site: entry.site,
+          })),
+        };
+      }
+
+      case 'query_docs': {
+        const catalog = loadDocsCatalogImpl();
+        const result = queryDocsImpl(
+          {
+            query: typeof args.query === 'string' && args.query.trim() ? [args.query] : [],
+            all: Boolean(args.all),
+          },
+          catalog
+        );
+        if (args.includeBlueprintSteps || args.query === 'adapter-steps') {
+          return {
+            ...result,
+            blueprintSteps: buildCliMapImpl().blueprintSteps,
+          };
+        }
+        return result;
+      }
+
+      case 'publish_static': {
+        const outputDir = resolve(baseDir, args.outputDir ?? './dist');
+        if (args.id) {
+          const entry = requireInstance(args.id);
+          if (typeof entry.instance.publish !== 'function') {
+            throw new PlaygroundError(`Instance "${entry.id}" does not support publish_static.`, {
+              code: 'unsupported_operation',
+              exitCode: EXIT_CODES.VALIDATION,
+            });
+          }
+          const published = await entry.instance.publish({
+            outputDir,
+            target: args.target ?? 'local',
+            baseUrl: args.baseUrl ?? null,
+            clean: Boolean(args.clean),
+            maxPages: args.maxPages ?? 500,
+            exclude: Array.isArray(args.exclude) ? args.exclude : [],
+          });
+          const { manifest: _omitManifest, ...summary } = published;
+          return { cms: entry.cms, ...summary };
+        }
+
+        if (args.cms) {
+          const adapter = requireAdapter(args.cms);
+          const published = await publishStaticImpl({
+            adapter,
+            outputDir,
+            target: args.target ?? 'local',
+            baseUrl: args.baseUrl ?? null,
+            clean: Boolean(args.clean),
+            maxPages: args.maxPages ?? 500,
+            exclude: Array.isArray(args.exclude) ? args.exclude : [],
+            blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
+            version: args.version ?? null,
+            phpVersion: args.php ?? null,
+            site: args.site ? resolve(baseDir, args.site) : null,
+            mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
+            mounts: parseMountList(args.mounts, baseDir),
+            autoMount: resolveAutoMount(args.autoMount, baseDir),
+            verbosity: 'quiet',
+            quiet: true,
+            log: () => {},
+          });
+          const { manifest: _omitManifest, ...summary } = published;
+          return { cms: adapter.name, ...summary };
+        }
+
+        throw new PlaygroundError('Provide either "id" (running instance) or "cms" (ephemeral publish).', {
+          code: 'missing_option',
+          exitCode: EXIT_CODES.VALIDATION,
+          suggestions: ['Pass "id" from start_playground or "cms" for a headless static publish.'],
+        });
+      }
+
       case 'run_blueprint': {
         const adapter = requireAdapter(args.cms);
         if (!args.blueprint || typeof args.blueprint !== 'string') {
-          throw new Error('Parameter "blueprint" is required.');
+          throw new PlaygroundError('Parameter "blueprint" is required.', {
+            code: 'missing_option',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: ['Pass a Blueprint JSON file path or HTTP(S) URL in "blueprint".'],
+          });
         }
         const logs = [];
         const result = await runBlueprintHeadlessImpl({
@@ -408,7 +611,11 @@ export function createMcpServer(deps = {}) {
 
       case 'run_cms_cli': {
         if (!Array.isArray(args.args)) {
-          throw new Error('Parameter "args" must be an array of strings.');
+          throw new PlaygroundError('Parameter "args" must be an array of strings.', {
+            code: 'invalid_option',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: ['Pass "args" as an array of CLI argument strings, e.g. ["user:list"].'],
+          });
         }
         const cliArgs = args.args.map(String);
         const logs = [];
@@ -423,8 +630,13 @@ export function createMcpServer(deps = {}) {
           if (args.cms) {
             const requested = requireAdapter(args.cms);
             if (requested.name !== entry.cms) {
-              throw new Error(
-                `Instance "${entry.id}" runs "${entry.cms}", not "${requested.name}".`
+              throw new PlaygroundError(
+                `Instance "${entry.id}" runs "${entry.cms}", not "${requested.name}".`,
+                {
+                  code: 'invalid_option',
+                  exitCode: EXIT_CODES.VALIDATION,
+                  suggestions: [`Omit "cms" or pass cms: "${entry.cms}" for instance "${entry.id}".`],
+                }
               );
             }
           }
@@ -495,6 +707,8 @@ export function createMcpServer(deps = {}) {
             port: 0,
             host: '127.0.0.1',
             site: args.site ? resolve(baseDir, args.site) : null,
+            mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
+            mounts: parseMountList(args.mounts, baseDir),
             autoMount: resolveAutoMount(args.autoMount, baseDir),
             blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
             verbosity: 'normal',
@@ -503,7 +717,11 @@ export function createMcpServer(deps = {}) {
           });
           targetUrl = `${ephemeralInstance.url}${reqPath}`;
         } else {
-          throw new Error('Provide either "id" (running instance) or "cms" (ephemeral fetch).');
+          throw new PlaygroundError('Provide either "id" (running instance) or "cms" (ephemeral fetch).', {
+            code: 'missing_option',
+            exitCode: EXIT_CODES.VALIDATION,
+            suggestions: ['Pass "id" from start_playground or "cms" for a one-shot fetch.'],
+          });
         }
 
         try {
@@ -517,6 +735,26 @@ export function createMcpServer(deps = {}) {
           const truncated = rawBytes.length > MAX_FETCH_BODY_BYTES;
           const bodyText = rawBytes.subarray(0, MAX_FETCH_BODY_BYTES).toString('utf8');
           const phpErrors = extractPhpErrors(bodyText);
+          const format = args.format === 'summary' ? 'summary' : 'full';
+          const includeHeaders =
+            args.includeHeaders !== undefined ? Boolean(args.includeHeaders) : format === 'full';
+          const headers = Object.fromEntries(res.headers.entries());
+
+          if (format === 'summary') {
+            const { title, excerpt } = summarizeHtmlBody(bodyText);
+            return {
+              url: targetUrl,
+              path: reqPath,
+              method,
+              status: res.status,
+              statusText: res.statusText,
+              ...(includeHeaders ? { headers } : {}),
+              bytes: rawBytes.length,
+              title,
+              excerpt,
+              phpErrors,
+            };
+          }
 
           return {
             url: targetUrl,
@@ -524,7 +762,7 @@ export function createMcpServer(deps = {}) {
             method,
             status: res.status,
             statusText: res.statusText,
-            headers: Object.fromEntries(res.headers.entries()),
+            ...(includeHeaders ? { headers } : {}),
             bytes: rawBytes.length,
             truncated,
             body: bodyText,
@@ -638,6 +876,8 @@ export function createMcpServer(deps = {}) {
           },
         };
       } catch (error) {
+        const cmsContext = typeof toolArgs?.cms === 'string' ? toolArgs.cms : null;
+        const errorPayload = formatToolError(error, { cms: cmsContext });
         return {
           jsonrpc: '2.0',
           id,
@@ -645,14 +885,7 @@ export function createMcpServer(deps = {}) {
             content: [
               {
                 type: 'text',
-                text: JSON.stringify(
-                  {
-                    error: error?.message ?? String(error),
-                    code: error?.code ?? 'tool_error',
-                  },
-                  null,
-                  2
-                ),
+                text: JSON.stringify(errorPayload, null, 2),
               },
             ],
             isError: true,

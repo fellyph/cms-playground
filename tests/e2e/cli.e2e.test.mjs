@@ -287,6 +287,36 @@ describe('CLI E2E: run-blueprint, start --blueprint, and build-snapshot', () => 
     }
   });
 
+  it('validates run-blueprint --dry-run offline and fails with exit code 2 + pointer on invalid steps', async () => {
+    const tmp = createTempDir('e2e-bp-dry-run-');
+    try {
+      const validBp = join(tmp.dir, 'valid.json');
+      writeFileSync(
+        validBp,
+        JSON.stringify({
+          steps: [{ step: 'setGlobalConfig', values: { sitename: 'Dry Run Site' } }],
+        })
+      );
+
+      const okRes = await runCliProcess(['run-blueprint', '--joomla', `--blueprint=${validBp}`, '--dry-run', '--json']);
+      assert.equal(okRes.exitCode, 0, okRes.stderr);
+      const okPayload = JSON.parse(okRes.stdout);
+      assert.equal(okPayload.data.dryRun, true);
+      assert.equal(okPayload.data.valid, true);
+      assert.equal(okPayload.data.stepsCount, 1);
+
+      const badBp = join(tmp.dir, 'bad.json');
+      writeFileSync(badBp, JSON.stringify({ steps: [{ step: 'nopeStep' }] }));
+      const badRes = await runCliProcess(['run-blueprint', '--joomla', `--blueprint=${badBp}`, '--dry-run', '--json']);
+      assert.equal(badRes.exitCode, 2);
+      const badPayload = JSON.parse(badRes.stderr);
+      assert.equal(badPayload.error.code, 'invalid_blueprint_step');
+      assert.equal(badPayload.error.pointer, '/steps/0/step');
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
   it('starts WordPress with --blueprint (defineWpConfigConsts) and serves the configured constant', async () => {
     const tmp = createTempDir('e2e-wp-bp-');
     try {
@@ -654,6 +684,66 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
     }
   });
 
+  it('supports --port=0 with atomic --ready-file=<path> receipt and removes ready file on shutdown', async () => {
+    const tmp = createTempDir('e2e-ready-file-');
+    try {
+      const siteDir = join(tmp.dir, 'site');
+      const readyFile = join(tmp.dir, 'receipts', 'ready.json');
+      mkdirSync(siteDir, { recursive: true });
+      createMockJoomlaSite(siteDir);
+
+      const child = spawn(
+        process.execPath,
+        [CLI_BIN, 'start', '--joomla', `--site=${siteDir}`, '--port=0', `--ready-file=${readyFile}`, '--quiet'],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+
+      let stderr = '';
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+
+      const exitPromise = new Promise((resolveExit) => {
+        child.once('exit', (code, signal) => resolveExit({ code, signal }));
+      });
+
+      let exit = null;
+      try {
+        let receipt = null;
+        const deadline = Date.now() + 15_000;
+        while (Date.now() < deadline) {
+          if (existsSync(readyFile)) {
+            receipt = JSON.parse(readFileSync(readyFile, 'utf8'));
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+
+        assert.ok(receipt, `Expected ready-file ${readyFile} to be written. STDERR:\n${stderr}`);
+        assert.equal(receipt.cms, 'joomla');
+        assert.ok(Number.isInteger(receipt.port) && receipt.port > 0);
+        assert.equal(receipt.host, '127.0.0.1');
+        assert.equal(receipt.url, `http://127.0.0.1:${receipt.port}`);
+        assert.equal(receipt.adminUrl, `${receipt.url}/administrator/`);
+        assert.equal(receipt.pid, child.pid);
+
+        const res = await fetch(`${receipt.url}/`);
+        assert.equal(res.status, 200);
+        assert.equal((await res.json()).cms, 'joomla-fixture');
+      } finally {
+        child.kill('SIGTERM');
+        exit = await exitPromise;
+        assertStoppedCleanly(exit, 'SIGTERM');
+      }
+
+      if (process.platform !== 'win32' || exit?.code === 0) {
+        assert.equal(existsSync(readyFile), false, 'Expected ready-file to be cleaned up on graceful shutdown');
+      }
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
   it('emits structured JSON errors on stderr with classified exit codes (2, 20, 30, 40)', async () => {
     // Exit 2: validation error on unknown flag
     const badFlag = await runCliProcess(['start', '--joomla', '--nope', '--json']);
@@ -846,7 +936,22 @@ describe('CLI E2E: local stdio MCP server (cms-playground mcp)', () => {
         child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
 
         const toolsRes = await sendRequest(2, 'tools/list');
-        assert.equal(toolsRes.result.tools.length, 7);
+        assert.equal(toolsRes.result.tools.length, 10);
+
+        const listEmptyRes = await sendRequest(21, 'tools/call', {
+          name: 'list_playgrounds',
+          arguments: {},
+        });
+        assert.equal(listEmptyRes.result.isError, false);
+        assert.deepEqual(JSON.parse(listEmptyRes.result.content[0].text).instances, []);
+
+        const docsRes = await sendRequest(22, 'tools/call', {
+          name: 'query_docs',
+          arguments: { query: 'adapter-steps', includeBlueprintSteps: true },
+        });
+        assert.equal(docsRes.result.isError, false);
+        const docsPayload = JSON.parse(docsRes.result.content[0].text);
+        assert.ok(Array.isArray(docsPayload.blueprintSteps) && docsPayload.blueprintSteps.length > 0);
 
         const startRes = await sendRequest(3, 'tools/call', {
           name: 'start_playground',
@@ -884,6 +989,18 @@ describe('CLI E2E: local stdio MCP server (cms-playground mcp)', () => {
         const parsedStdout = JSON.parse(cliPayload.stdout);
         assert.equal(parsedStdout.entrypoint, 'cli/joomla.php');
         assert.deepEqual(parsedStdout.args, ['user:list']);
+
+        const badPhpRes = await sendRequest(7, 'tools/call', {
+          name: 'start_playground',
+          arguments: { cms: 'joomla', site: tmp.dir, php: '7.4' },
+        });
+        assert.equal(badPhpRes.result.isError, true);
+        const badPhpPayload = JSON.parse(badPhpRes.result.content[0].text);
+        assert.equal(badPhpPayload.code, 'invalid_php_version');
+        assert.equal(badPhpPayload.retryable, false);
+        assert.equal(typeof badPhpPayload.recovery, 'string');
+        assert.ok(badPhpPayload.recovery.includes('--php='));
+        assert.ok(Array.isArray(badPhpPayload.suggestions) && badPhpPayload.suggestions.length > 0);
       } finally {
         // Close stdin without calling stop_playground to verify automatic cleanup.
         child.stdin.end();
@@ -1063,6 +1180,28 @@ describe('CLI E2E: fetch one-shot HTTP verification', () => {
       ]);
       assert.notEqual(phpErrRes.exitCode, 0);
       assert.equal(JSON.parse(phpErrRes.stderr.trim()).error.code, 'php_error_detected');
+
+      // --status prints only HTTP status line, and --body prints response body to stdout.
+      const statusOnlyRes = await runCliProcess([
+        'fetch',
+        '/php-warning.php',
+        '--joomla',
+        `--site=${siteDir}`,
+        '--status',
+      ]);
+      assert.equal(statusOnlyRes.exitCode, 0, statusOnlyRes.stderr);
+      assert.equal(statusOnlyRes.stdout.trim(), 'HTTP 200 OK');
+      assert.equal(statusOnlyRes.stderr.includes('PHP errors detected'), false);
+
+      const bodyRes = await runCliProcess([
+        'fetch',
+        '/',
+        '--joomla',
+        `--site=${siteDir}`,
+        '--body',
+      ]);
+      assert.equal(bodyRes.exitCode, 0, bodyRes.stderr);
+      assert.equal(JSON.parse(bodyRes.stdout.trim()).cms, 'joomla-fixture');
     } finally {
       tmp.cleanup();
     }
@@ -1149,6 +1288,33 @@ describe('CLI E2E: offline docs catalog', () => {
         payload.data.topic.headings.includes(heading),
         `Expected docs adapter-steps headings to include "${heading}"`
       );
+    }
+  });
+});
+
+describe('CLI E2E: doctor and --dry-run', () => {
+  it('runs doctor preflight checks and supports start --auto-mount --dry-run offline', async () => {
+    const tmp = createTempDir('e2e-doctor-');
+    try {
+      writeFileSync(
+        join(tmp.dir, 'plugin.php'),
+        '<?php\n/**\n * Plugin Name: Doctor E2E Plugin\n */\n'
+      );
+
+      const doctorRes = await runCliProcess(['doctor', `--cwd=${tmp.dir}`, '--port=0', '--json']);
+      assert.equal(doctorRes.exitCode, 0, doctorRes.stderr);
+      const report = JSON.parse(doctorRes.stdout.trim()).data;
+      assert.equal(report.ok, true);
+      assert.equal(report.checks.length, 5);
+      assert.equal(report.checks.find((c) => c.name === 'auto-mount').details.cms, 'wp');
+
+      const dryStart = await runCliProcess(['start', '--wp', '--auto-mount', `--cwd=${tmp.dir}`, '--dry-run', '--json']);
+      assert.equal(dryStart.exitCode, 0, dryStart.stderr);
+      const dryPayload = JSON.parse(dryStart.stdout.trim()).data;
+      assert.equal(dryPayload.dryRun, true);
+      assert.equal(dryPayload.autoMount.kind, 'wp-plugin');
+    } finally {
+      tmp.cleanup();
     }
   });
 });

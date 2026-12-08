@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   DOCUMENT_ROOT,
+  extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   phpSingleQuote,
@@ -142,13 +143,13 @@ export const wordpressAdapter = {
     const resolvedVersion = validateWpVersion(version);
     const wpZipPath = join(cacheDir, `wordpress-${resolvedVersion}.zip`);
     const sqliteZipPath = join(cacheDir, 'sqlite-database-integration.zip');
-    const fingerprint = fingerprintFiles([wpZipPath, sqliteZipPath]);
-    if (!fingerprint) {
+    const baseFingerprint = fingerprintFiles([wpZipPath, sqliteZipPath]);
+    if (!baseFingerprint) {
       return null;
     }
     return {
       version: resolvedVersion,
-      fingerprint,
+      fingerprint: `${baseFingerprint}|wp-permalinks-v1`,
       bundleMeta: { version: resolvedVersion },
     };
   },
@@ -328,6 +329,30 @@ require_once ABSPATH . 'wp-settings.php';
         }
         `
       );
+
+      // Enable pretty permalinks so /wp-json/* REST endpoints and clean post URLs work out of the box.
+      php.writeFile('/tmp/wp-permalinks.json', JSON.stringify({ url, root: documentRoot }));
+      await runPhpCode(
+        php,
+        `
+        $cfg = json_decode(file_get_contents('/tmp/wp-permalinks.json'), true);
+        unlink('/tmp/wp-permalinks.json');
+        $parts = parse_url($cfg['url']);
+        $host = $parts['host'] ?? '127.0.0.1';
+        $scheme = strtolower($parts['scheme'] ?? 'http');
+        $port = $parts['port'] ?? null;
+        $_SERVER['HTTP_HOST'] = $port !== null ? ($host . ':' . $port) : $host;
+        $_SERVER['REQUEST_URI'] = '/';
+        $_SERVER['SERVER_NAME'] = $host;
+        $_SERVER['SERVER_PORT'] = (string) ($port ?? ($scheme === 'https' ? 443 : 80));
+        require_once $cfg['root'] . '/wp-load.php';
+        global $wp_rewrite;
+        if (function_exists('get_option') && isset($wp_rewrite) && is_object($wp_rewrite) && get_option('permalink_structure') === '') {
+            $wp_rewrite->set_permalink_structure('/%postname%/');
+            $wp_rewrite->flush_rules(false);
+        }
+        `
+      );
     }
 
     return { username: 'admin', password: site ? '(unchanged)' : password };
@@ -343,6 +368,38 @@ require_once ABSPATH . 'wp-settings.php';
 
   detectAutoMount(dir) {
     return detectWordPressAutoMount(dir);
+  },
+
+  async autoLogin({ dispatch, url, username, password }) {
+    const host = new URL(url).host;
+    const params = new URLSearchParams({
+      log: username,
+      pwd: password,
+      'wp-submit': 'Log In',
+      redirect_to: `${url}/wp-admin/`,
+      testcookie: '1',
+    });
+
+    const postRes = await dispatch({
+      url: '/wp-login.php',
+      method: 'POST',
+      headers: {
+        host,
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: 'wordpress_test_cookie=WP%20Cookie%20check',
+      },
+      body: Buffer.from(params.toString(), 'utf8'),
+    });
+
+    const location =
+      (Array.isArray(postRes.headers?.location) ? postRes.headers.location[0] : postRes.headers?.location) ??
+      '/wp-admin/';
+
+    return {
+      status: 302,
+      location,
+      cookies: extractSetCookies(postRes.headers),
+    };
   },
 };
 
