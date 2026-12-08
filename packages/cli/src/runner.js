@@ -150,6 +150,7 @@ Setup Agent Options (cms-playground setup agent):
 Fetch Options (cms-playground fetch [path]):
   --status                       Report HTTP status line
   --headers                      Include HTTP response headers
+  --summary                      Extract HTML <title> and bounded text excerpt without dumping raw HTML
   --output=<file>                Write response body to a file
   --verify-status=<code>         Exit non-zero if HTTP status does not equal <code>
   --fail-on-php-error            Exit non-zero if PHP warnings, notices, or fatal errors are detected
@@ -271,6 +272,7 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     force: false,
     status: false,
     headers: false,
+    summary: false,
     verifyStatus: null,
     failOnPhpError: false,
     verbosity: 'normal',
@@ -347,6 +349,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
 
     if (arg === '--headers') {
       options.headers = true;
+      continue;
+    }
+
+    if (arg === '--summary') {
+      options.summary = true;
       continue;
     }
 
@@ -1315,6 +1322,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         quiet: effectiveQuiet,
         showStatus: options.status,
         showHeaders: options.headers,
+        summary: options.summary,
         outputPath: resolvedOutput,
         verifyStatus: options.verifyStatus,
         failOnPhpError: options.failOnPhpError,
@@ -1334,6 +1342,12 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       if (options.headers && result.headers) {
         for (const [name, value] of Object.entries(result.headers)) {
           console.log(`${name}: ${value}`);
+        }
+      }
+      if (options.summary) {
+        console.log(`Title: ${result.title ?? '(none)'}`);
+        if (result.excerpt) {
+          console.log(`Excerpt: ${result.excerpt}`);
         }
       }
       if (result.output) {

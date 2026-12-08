@@ -116,6 +116,7 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS,
         { name: '--status', value: null, description: 'Report HTTP status' },
         { name: '--headers', value: null, description: 'Include HTTP response headers' },
+        { name: '--summary', value: null, description: 'Extract HTML <title> and bounded text excerpt' },
         { name: '--output', value: '<file>', description: 'Write response body to a file' },
         { name: '--verify-status', value: '<code>', description: 'Exit non-zero if HTTP status does not match' },
         { name: '--fail-on-php-error', value: null, description: 'Exit non-zero if PHP errors are detected' },
