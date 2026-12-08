@@ -122,6 +122,7 @@ export const wordpressAdapter = {
   supportedPhp: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5'],
   defaultVersion: 'latest',
   adminPath: '/wp-admin/',
+  statePaths: ['wp-content/database', 'wp-content/uploads', 'wp-config.php'],
   staticExport: {
     exclude: [
       '/wp-admin',

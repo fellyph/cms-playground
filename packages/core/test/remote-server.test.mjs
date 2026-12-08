@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  publishStatic,
+  startPlayground,
+  syncRemoteSite,
+} from '../src/index.js';
+
+const INDEX_PHP = `<?php
+$dbDir = __DIR__ . '/data';
+if (!is_dir($dbDir)) {
+    mkdir($dbDir, 0777, true);
+}
+$db = new PDO('sqlite:' . $dbDir . '/notes.sqlite');
+$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$db->exec('PRAGMA journal_mode=WAL');
+$db->exec('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)');
+
+$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $path === '/notes') {
+    $raw = file_get_contents('php://input');
+    $payload = json_decode($raw ?: '{}', true);
+    $body = is_array($payload) && isset($payload['body']) ? (string) $payload['body'] : 'untitled';
+    $stmt = $db->prepare('INSERT INTO notes (body) VALUES (?)');
+    $stmt->execute([$body]);
+    header('Content-Type: application/json');
+    echo json_encode(['ok' => true, 'id' => (int) $db->lastInsertId(), 'body' => $body]);
+    exit;
+}
+
+if ($path === '/notes') {
+    $rows = $db->query('SELECT id, body FROM notes ORDER BY id ASC')->fetchAll(PDO::FETCH_ASSOC);
+    header('Content-Type: application/json');
+    echo json_encode(['notes' => $rows]);
+    exit;
+}
+
+header('Content-Type: text/html; charset=utf-8');
+$count = (int) $db->query('SELECT COUNT(*) FROM notes')->fetchColumn();
+echo '<!doctype html><html><body><h1>Notes (' . $count . ')</h1><a href="/notes">API</a></body></html>';
+`;
+
+function createSqliteTestAdapter() {
+  return {
+    name: 'test-sqlite-cms',
+    label: 'Test SQLite CMS',
+    defaultPhp: '8.4',
+    supportedPhp: ['8.4'],
+    defaultVersion: '1.0',
+    adminPath: '/admin/',
+    statePaths: ['data'],
+    async resolveBundle() {
+      return { version: '1.0' };
+    },
+    async configure({ php, documentRoot, site }) {
+      if (!php.fileExists(`${documentRoot}/index.php`)) {
+        php.writeFile(`${documentRoot}/index.php`, INDEX_PHP);
+      }
+      if (!site) {
+        if (!php.fileExists(`${documentRoot}/data`)) {
+          php.mkdir(`${documentRoot}/data`);
+        }
+        await php.run({
+          code: `<?php
+            $db = new PDO('sqlite:${documentRoot}/data/notes.sqlite');
+            $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $db->exec('PRAGMA journal_mode=WAL');
+            $db->exec('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)');
+            $db = null;
+          `,
+        });
+      }
+      return { username: 'admin' };
+    },
+    getFileNotFoundAction() {
+      return { type: 'internal-redirect', uri: '/index.php' };
+    },
+  };
+}
+
+describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacefast static publish', () => {
+  it('syncs SQLite state across live PHP-WASM instances via /__sync and syncOnExit', async () => {
+    const workRoot = mkdtempSync(join(tmpdir(), 'cms-pg-remote-e2e-'));
+    const bucketDir = join(workRoot, 'remote-bucket');
+    mkdirSync(bucketDir, { recursive: true });
+    const remoteSpec = `file://${bucketDir}#main`;
+    const adapter = createSqliteTestAdapter();
+
+    let pg1 = null;
+    let pg2 = null;
+    let pg3 = null;
+
+    try {
+      // Instance #1: empty remote -> create SQLite record -> POST /__sync -> verify GET /__sync dirty: false.
+      pg1 = await startPlayground({
+        adapter,
+        port: 0,
+        remoteMount: remoteSpec,
+        quiet: true,
+      });
+
+      assert.equal(pg1.syncUrl, `${pg1.url}/__sync`);
+      assert.equal(pg1.remoteMount.provider, 'file');
+      assert.equal(pg1.remoteMount.branch, 'main');
+      assert.equal(typeof pg1.triggerSync, 'function');
+
+      const postNote1 = await fetch(`${pg1.url}/notes`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ body: 'hello-from-instance-1' }),
+      });
+      assert.equal(postNote1.status, 200);
+
+      // Method not allowed check on /__sync
+      const delSync = await fetch(pg1.syncUrl, { method: 'DELETE' });
+      assert.equal(delSync.status, 405);
+
+      // Push via POST /__sync
+      const syncPushRes = await fetch(pg1.syncUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ direction: 'push', message: 'first sync' }),
+      });
+      assert.equal(syncPushRes.status, 200);
+      const syncPushJson = await syncPushRes.json();
+      assert.equal(syncPushJson.status, 'pushed');
+      assert.ok(syncPushJson.filesPushed >= 1);
+
+      // GET /__sync should now report dirty: false
+      const syncStatusRes = await fetch(pg1.syncUrl);
+      assert.equal(syncStatusRes.status, 200);
+      const syncStatusJson = await syncStatusRes.json();
+      assert.equal(syncStatusJson.enabled, true);
+      assert.equal(syncStatusJson.dirty, false);
+      assert.equal(syncStatusJson.diff.hasChanges, false);
+
+      await pg1.close();
+      pg1 = null;
+
+      // Instance #2: fresh temp dir + SAME remoteMount -> must see record written in instance #1.
+      pg2 = await startPlayground({
+        adapter,
+        port: 0,
+        remoteMount: remoteSpec,
+        syncOnExit: true,
+        quiet: true,
+      });
+
+      const notesRes2 = await fetch(`${pg2.url}/notes`);
+      assert.equal(notesRes2.status, 200);
+      const notesJson2 = await notesRes2.json();
+      assert.deepEqual(
+        notesJson2.notes.map((n) => n.body),
+        ['hello-from-instance-1']
+      );
+
+      // Modify DB in instance #2 and rely on syncOnExit: true when closing.
+      const postNote2 = await fetch(`${pg2.url}/notes`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ body: 'saved-on-exit-from-instance-2' }),
+      });
+      assert.equal(postNote2.status, 200);
+
+      await pg2.close();
+      pg2 = null;
+
+      // Instance #3: fresh temp dir -> verify syncOnExit persisted the second record to the remote bucket.
+      pg3 = await startPlayground({
+        adapter,
+        port: 0,
+        remoteMount: remoteSpec,
+        quiet: true,
+      });
+
+      const notesRes3 = await fetch(`${pg3.url}/notes`);
+      assert.equal(notesRes3.status, 200);
+      const notesJson3 = await notesRes3.json();
+      assert.deepEqual(
+        notesJson3.notes.map((n) => n.body),
+        ['hello-from-instance-1', 'saved-on-exit-from-instance-2']
+      );
+    } finally {
+      await pg1?.close();
+      await pg2?.close();
+      await pg3?.close();
+      rmSync(workRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('supports standalone syncRemoteSite (pull, status, push) and validates required options', async () => {
+    const workRoot = mkdtempSync(join(tmpdir(), 'cms-pg-sync-standalone-'));
+    const bucketDir = join(workRoot, 'bucket');
+    const siteA = join(workRoot, 'site-a');
+    const siteB = join(workRoot, 'site-b');
+    mkdirSync(bucketDir, { recursive: true });
+    mkdirSync(join(siteA, 'data'), { recursive: true });
+
+    const remoteSpec = `file://${bucketDir}#staging`;
+    const adapter = createSqliteTestAdapter();
+
+    try {
+      await assert.rejects(
+        () => syncRemoteSite({ adapter, site: siteA, direction: 'push' }),
+        (err) => err?.code === 'missing_option'
+      );
+
+      await assert.rejects(
+        () => syncRemoteSite({ adapter, remoteMount: remoteSpec, direction: 'push' }),
+        (err) => err?.code === 'missing_option'
+      );
+
+      await assert.rejects(
+        () => syncRemoteSite({ adapter, remoteMount: remoteSpec, direction: 'status' }),
+        (err) => err?.code === 'missing_option'
+      );
+
+      writeFileSync(join(siteA, 'data', 'state.txt'), 'v1');
+
+      const statusBefore = await syncRemoteSite({
+        adapter,
+        remoteMount: remoteSpec,
+        site: siteA,
+        direction: 'status',
+      });
+      assert.equal(statusBefore.status, 'status');
+      assert.equal(statusBefore.dirty, true);
+      assert.deepEqual(statusBefore.diff.added, ['data/state.txt']);
+
+      const pushRes = await syncRemoteSite({
+        adapter,
+        remoteMount: remoteSpec,
+        site: siteA,
+        direction: 'push',
+        message: 'initial upload',
+      });
+      assert.equal(pushRes.status, 'pushed');
+      assert.equal(pushRes.filesPushed, 1);
+
+      const statusAfter = await syncRemoteSite({
+        adapter,
+        remoteMount: remoteSpec,
+        site: siteA,
+        direction: 'status',
+      });
+      assert.equal(statusAfter.dirty, false);
+
+      // Pull into non-existent siteB directory (should auto-create siteB)
+      const pullRes = await syncRemoteSite({
+        adapter,
+        remoteMount: remoteSpec,
+        site: siteB,
+        direction: 'pull',
+      });
+      assert.equal(pullRes.status, 'pulled');
+      assert.equal(existsSync(join(siteB, 'data', 'state.txt')), true);
+      assert.equal(readFileSync(join(siteB, 'data', 'state.txt'), 'utf8'), 'v1');
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes static site via publishStatic with target=spacefast and injected execFile', async () => {
+    const adapter = createSqliteTestAdapter();
+    const capturedCalls = [];
+
+    const mockExecFile = async (cmd, args, opts) => {
+      capturedCalls.push({ cmd, args, opts });
+      return {
+        stdout: JSON.stringify({
+          spaceId: 'spc_test_123',
+          spaceSlug: 'my-cms-site',
+          versionId: 'ver_abc_456',
+          url: 'https://my-cms-site.spacefast.app',
+          versionUrl: 'https://ver-abc-456--my-cms-site.spacefast.app',
+        }),
+        stderr: '',
+      };
+    };
+
+    const result = await publishStatic({
+      adapter,
+      target: 'spacefast',
+      space: 'my-cms-site',
+      team: 'acme',
+      access: 'public',
+      branch: 'main',
+      message: 'Release static build',
+      dryRun: true,
+      execFile: mockExecFile,
+      quiet: true,
+    });
+
+    assert.equal(capturedCalls.length, 1);
+    const { cmd, args } = capturedCalls[0];
+    assert.equal(cmd, 'sf');
+    assert.equal(args[0], 'publish');
+    assert.ok(args.includes('--mode'));
+    assert.equal(args[args.indexOf('--mode') + 1], 'website');
+    assert.ok(args.includes('--space'));
+    assert.equal(args[args.indexOf('--space') + 1], 'my-cms-site');
+    assert.ok(args.includes('--team'));
+    assert.equal(args[args.indexOf('--team') + 1], 'acme');
+    assert.ok(args.includes('--access'));
+    assert.equal(args[args.indexOf('--access') + 1], 'public');
+    assert.ok(args.includes('--git-branch'));
+    assert.equal(args[args.indexOf('--git-branch') + 1], 'main');
+    assert.ok(args.includes('--message'));
+    assert.equal(args[args.indexOf('--message') + 1], 'Release static build');
+    assert.ok(args.includes('--dry-run'));
+    assert.ok(args.includes('--json'));
+
+    assert.equal(result.target, 'spacefast');
+    assert.equal(result.url, 'https://my-cms-site.spacefast.app');
+    assert.equal(result.versionUrl, 'https://ver-abc-456--my-cms-site.spacefast.app');
+    assert.equal(result.versionId, 'ver_abc_456');
+    assert.equal(result.spaceId, 'spc_test_123');
+    assert.equal(result.dryRun, true);
+    assert.ok(result.filesWritten >= 1);
+  });
+});
