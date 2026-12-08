@@ -713,6 +713,78 @@ function closeHttpServer(server) {
   });
 }
 
+function listenOnce(server, listenPort, host) {
+  return new Promise((resolveListen, rejectListen) => {
+    const onError = (err) => {
+      server.off('listening', onListening);
+      rejectListen(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolveListen();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(listenPort, host);
+  });
+}
+
+async function listenWithFallback(server, { port, host, autoPortFallback, adapter, quiet, log }) {
+  try {
+    await listenOnce(server, port, host);
+    return server.address()?.port ?? port;
+  } catch (error) {
+    if (error?.code !== 'EADDRINUSE' || !autoPortFallback || port === 0) {
+      if (error?.code === 'EADDRINUSE') {
+        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+        throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
+          code: 'port_in_use',
+          exitCode: EXIT_CODES.CONFLICT,
+          retryable: false,
+          recovery: `cms-playground start ${cmsFlag} --port=0`,
+          suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
+    const candidates = [];
+    const maxCandidate = Math.min(port + 20, 65535);
+    for (let nextPort = port + 1; nextPort <= maxCandidate; nextPort++) {
+      candidates.push(nextPort);
+    }
+    candidates.push(0);
+
+    for (const candidate of candidates) {
+      try {
+        await listenOnce(server, candidate, host);
+        const boundPort = server.address()?.port ?? candidate;
+        if (!quiet) {
+          log(`Port ${port} is in use; using port ${boundPort} instead.`);
+        }
+        return boundPort;
+      } catch (retryError) {
+        if (retryError?.code === 'EADDRINUSE' && candidate !== 0) {
+          continue;
+        }
+        if (retryError?.code === 'EADDRINUSE') {
+          const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+          throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
+            code: 'port_in_use',
+            exitCode: EXIT_CODES.CONFLICT,
+            retryable: false,
+            recovery: `cms-playground start ${cmsFlag} --port=0`,
+            suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
+            cause: retryError,
+          });
+        }
+        throw retryError;
+      }
+    }
+  }
+}
+
 async function resolvePublisherOrThrow(targetName) {
   const { getPublisher, listPublishers } = await loadStaticModule();
   const name = targetName ?? 'local';
@@ -778,6 +850,7 @@ export async function startPlayground({
   version = null,
   phpVersion = null,
   port = 8790,
+  autoPortFallback = false,
   host = '127.0.0.1',
   listen = true,
   site = null,
@@ -787,10 +860,18 @@ export async function startPlayground({
   autoMount = null,
   blueprintSource = null,
   publishStatic: publishStaticOptions = null,
+  autoLogin = false,
   verbosity = 'normal',
   quiet = false,
   log = (msg) => console.log(msg),
 } = {}) {
+  if (autoLogin && typeof adapter?.autoLogin !== 'function') {
+    throw new PlaygroundError(`${adapter?.label ?? 'This CMS'} adapter does not support --login auto-login`, {
+      code: 'unsupported_operation',
+      exitCode: EXIT_CODES.VALIDATION,
+      suggestions: ['Start without --login and sign in manually with the printed Admin URL and credentials.'],
+    });
+  }
   const publishConfig = publishStaticOptions
     ? {
         outputDir: typeof publishStaticOptions === 'string'
@@ -810,6 +891,7 @@ export async function startPlayground({
 
   let handleRequest = null;
   let server = null;
+  let boundPort = port || 8790;
 
   if (listen) {
     server = http.createServer((request, response) => {
@@ -822,31 +904,16 @@ export async function startPlayground({
       return handleRequest(request, response);
     });
 
-    try {
-      await new Promise((resolveListen, rejectListen) => {
-        server.once('error', rejectListen);
-        server.listen(port, host, () => {
-          server.off('error', rejectListen);
-          resolveListen();
-        });
-      });
-    } catch (error) {
-      if (error?.code === 'EADDRINUSE') {
-        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
-        throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
-          code: 'port_in_use',
-          exitCode: EXIT_CODES.CONFLICT,
-          retryable: false,
-          recovery: `cms-playground start ${cmsFlag} --port=0`,
-          suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
-          cause: error,
-        });
-      }
-      throw error;
-    }
+    boundPort = await listenWithFallback(server, {
+      port,
+      host,
+      autoPortFallback,
+      adapter,
+      quiet: quiet || verbosity === 'quiet',
+      log,
+    });
   }
 
-  const boundPort = server ? (server.address()?.port ?? port) : (port || 8790);
   const boundUrl = `http://${host}:${boundPort}`;
 
   let booted;
@@ -978,9 +1045,52 @@ export async function startPlayground({
       const started = performance.now();
 
       try {
+        const parsedUrl = new URL(request.url, boundUrl);
+
+        if (autoLogin && (parsedUrl.pathname === '/__login' || parsedUrl.pathname === '/__login/')) {
+          if (request.method !== 'GET' && request.method !== 'HEAD') {
+            response.statusCode = 405;
+            response.setHeader('allow', 'GET, HEAD');
+            response.end('Method Not Allowed');
+            return;
+          }
+
+          const effectiveUsername = info.username ?? 'admin';
+          const effectivePassword = info.password ?? password;
+          if (!effectivePassword || effectivePassword === '(unchanged)') {
+            response.statusCode = 400;
+            response.setHeader('content-type', 'text/plain; charset=utf-8');
+            response.end('Auto-login is unavailable for unmanaged --site directories without generated credentials.\n');
+            return;
+          }
+
+          const loginRes = await adapter.autoLogin({
+            dispatch,
+            url: boundUrl,
+            username: effectiveUsername,
+            password: effectivePassword,
+            php,
+            documentRoot: DOCUMENT_ROOT,
+          });
+
+          if (loginRes?.cookies?.length) {
+            response.setHeader('set-cookie', loginRes.cookies);
+          }
+          if (loginRes?.location) {
+            response.setHeader('location', loginRes.location);
+          }
+          for (const [k, v] of Object.entries(loginRes?.headers ?? {})) {
+            response.setHeader(k, v);
+          }
+
+          response.statusCode = loginRes?.status ?? 302;
+          response.end(request.method === 'HEAD' ? undefined : (loginRes?.body ?? ''));
+          statusLog(`${request.method} /__login ${response.statusCode} ${Math.round(performance.now() - started)} ms`);
+          return;
+        }
+
         // Control endpoint for on-demand static publishing when --publish-static is active.
         if (publishConfig) {
-          const parsedUrl = new URL(request.url, boundUrl);
           if (parsedUrl.pathname === '/__publish' || parsedUrl.pathname === '/__publish/') {
             if (request.method === 'GET') {
               const payload = JSON.stringify({
@@ -1134,6 +1244,7 @@ export async function startPlayground({
       port: boundPort,
       adminUrl: `${boundUrl}${adapter.adminPath ?? '/'}`,
       landingUrl: `${boundUrl}${landingPage}`,
+      loginUrl: autoLogin ? `${boundUrl}/__login` : null,
       publishUrl: publishConfig ? `${boundUrl}/__publish` : null,
       publishOutputDir: publishConfig ? resolve(publishConfig.outputDir) : null,
       username: info.username ?? 'admin',

@@ -5,11 +5,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   DOCUMENT_ROOT,
+  extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
   runPhpCode,
+  toCookieHeader,
 } from '@cms-playground/core';
 
 const TYPO3_VERSION_RE = /^(latest|default|[0-9]+(\.[0-9]+)*)$/;
@@ -615,6 +617,54 @@ export const typo3Adapter = {
 
   detectAutoMount(dir) {
     return detectTypo3AutoMount(dir);
+  },
+
+  async autoLogin({ dispatch, url, username, password }) {
+    const host = new URL(url).host;
+    const formGet = await dispatch({
+      url: '/typo3/login',
+      method: 'GET',
+      headers: { host },
+    });
+    const html = Buffer.from(formGet.body ?? []).toString('utf8');
+    const getCookies = extractSetCookies(formGet.headers);
+    const tokenMatch =
+      html.match(/name=["']__RequestToken["'][^>]*value=["']([^"']+)["']/i) ??
+      html.match(/value=["']([^"']+)["'][^>]*name=["']__RequestToken["']/i);
+
+    const params = new URLSearchParams({
+      login_status: 'login',
+      username,
+      p_field: password,
+      userident: password,
+      commandLI: 'Login',
+      interface: 'backend',
+    });
+    if (tokenMatch?.[1]) {
+      params.set('__RequestToken', tokenMatch[1]);
+    }
+
+    const postRes = await dispatch({
+      url: '/typo3/login',
+      method: 'POST',
+      headers: {
+        host,
+        'content-type': 'application/x-www-form-urlencoded',
+        ...(getCookies.length ? { cookie: toCookieHeader(getCookies) } : {}),
+      },
+      body: Buffer.from(params.toString(), 'utf8'),
+    });
+
+    const postCookies = extractSetCookies(postRes.headers);
+    const location =
+      (Array.isArray(postRes.headers?.location) ? postRes.headers.location[0] : postRes.headers?.location) ??
+      '/typo3';
+
+    return {
+      status: 302,
+      location,
+      cookies: [...getCookies, ...postCookies],
+    };
   },
 };
 

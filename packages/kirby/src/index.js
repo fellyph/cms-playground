@@ -5,11 +5,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   DOCUMENT_ROOT,
+  extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
   runPhpCode,
+  toCookieHeader,
 } from '@cms-playground/core';
 
 const KIRBY_VERSION_RE = /^(latest|default|[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9.]+)?)$/;
@@ -248,6 +250,39 @@ export const kirbyAdapter = {
 
   detectAutoMount(dir) {
     return detectKirbyAutoMount(dir);
+  },
+
+  async autoLogin({ dispatch, url, username, password }) {
+    const host = new URL(url).host;
+    const formGet = await dispatch({
+      url: '/panel/login',
+      method: 'GET',
+      headers: { host },
+    });
+    const html = Buffer.from(formGet.body ?? []).toString('utf8');
+    const getCookies = extractSetCookies(formGet.headers);
+    const csrfMatch =
+      html.match(/"csrf"\s*:\s*"([^"]+)"/i) ??
+      html.match(/name=["']csrf["'][^>]*value=["']([^"']+)["']/i);
+
+    const postRes = await dispatch({
+      url: '/api/auth/login',
+      method: 'POST',
+      headers: {
+        host,
+        'content-type': 'application/json',
+        ...(csrfMatch?.[1] ? { 'x-csrf': csrfMatch[1] } : {}),
+        ...(getCookies.length ? { cookie: toCookieHeader(getCookies) } : {}),
+      },
+      body: Buffer.from(JSON.stringify({ email: username, password }), 'utf8'),
+    });
+
+    const postCookies = extractSetCookies(postRes.headers);
+    return {
+      status: 302,
+      location: '/panel',
+      cookies: [...getCookies, ...postCookies],
+    };
   },
 };
 

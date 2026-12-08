@@ -22,6 +22,7 @@ export {
   renderGlobalHelp,
 } from './map.js';
 export { MCP_TOOLS, createMcpServer, runMcpServer } from './mcp.js';
+export { openInBrowser, resolveOpenCommand } from './open-browser.js';
 export {
   PROJECT_CONFIG_FILENAME,
   findProjectConfigPath,

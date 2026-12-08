@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -399,6 +400,84 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
         process.env.CMS_PLAYGROUND_CACHE_DIR = prevCacheDir;
       }
       rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to the next free port when autoPortFallback is true, and throws port_in_use otherwise', async () => {
+    const blocker = http.createServer((_req, res) => res.end('busy'));
+    await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+    const occupiedPort = blocker.address().port;
+
+    try {
+      const adapter = createBaseAdapter();
+
+      await assert.rejects(
+        () => startPlayground({ adapter, port: occupiedPort, autoPortFallback: false, quiet: true }),
+        (err) => err.code === 'port_in_use' && err.exitCode === 30
+      );
+
+      const logs = [];
+      const fallbackInstance = await startPlayground({
+        adapter,
+        port: occupiedPort,
+        autoPortFallback: true,
+        quiet: false,
+        log: (msg) => logs.push(msg),
+      });
+      try {
+        assert.notEqual(fallbackInstance.port, occupiedPort);
+        assert.ok(fallbackInstance.port > 0);
+        assert.ok(logs.some((line) => line.includes(String(occupiedPort)) && line.includes(String(fallbackInstance.port))));
+        const res = await fetch(`${fallbackInstance.url}/`);
+        assert.equal(res.status, 200);
+      } finally {
+        await fallbackInstance.close();
+      }
+    } finally {
+      await new Promise((r) => {
+        blocker.close(() => r());
+        blocker.closeAllConnections?.();
+      });
+    }
+  });
+
+  it('serves GET /__login redirect and multi-value Set-Cookie when autoLogin is enabled', async () => {
+    const noAutoLoginAdapter = createBaseAdapter();
+    await assert.rejects(
+      () => startPlayground({ adapter: noAutoLoginAdapter, autoLogin: true, port: 0, quiet: true }),
+      (err) => err.code === 'unsupported_operation'
+    );
+
+    let capturedCreds = null;
+    const autoLoginAdapter = createBaseAdapter({
+      async autoLogin({ username, password, url }) {
+        capturedCreds = { username, password, url };
+        return {
+          status: 302,
+          location: '/administrator/',
+          cookies: ['session_a=111; Path=/', 'session_b=222; Path=/; HttpOnly'],
+        };
+      },
+    });
+
+    const instance = await startPlayground({ adapter: autoLoginAdapter, autoLogin: true, port: 0, quiet: true });
+    try {
+      assert.equal(instance.loginUrl, `${instance.url}/__login`);
+
+      const loginRes = await fetch(instance.loginUrl, { redirect: 'manual' });
+      assert.equal(loginRes.status, 302);
+      assert.equal(loginRes.headers.get('location'), '/administrator/');
+      assert.deepEqual(loginRes.headers.getSetCookie(), [
+        'session_a=111; Path=/',
+        'session_b=222; Path=/; HttpOnly',
+      ]);
+      assert.equal(capturedCreds.username, instance.username);
+      assert.equal(capturedCreds.password, instance.password);
+
+      const methodRes = await fetch(instance.loginUrl, { method: 'POST', redirect: 'manual' });
+      assert.equal(methodRes.status, 405);
+    } finally {
+      await instance.close();
     }
   });
 });
