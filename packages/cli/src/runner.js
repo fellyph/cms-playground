@@ -1000,6 +1000,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         version: resolvedCmsVersion,
         phpVersion: effectivePhpOption,
         port: effectivePortOption,
+        autoPortFallback: !options.portExplicit,
         host: effectiveHostOption,
         site: resolvedSite,
         reset: options.reset,

@@ -713,6 +713,78 @@ function closeHttpServer(server) {
   });
 }
 
+function listenOnce(server, listenPort, host) {
+  return new Promise((resolveListen, rejectListen) => {
+    const onError = (err) => {
+      server.off('listening', onListening);
+      rejectListen(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolveListen();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(listenPort, host);
+  });
+}
+
+async function listenWithFallback(server, { port, host, autoPortFallback, adapter, quiet, log }) {
+  try {
+    await listenOnce(server, port, host);
+    return server.address()?.port ?? port;
+  } catch (error) {
+    if (error?.code !== 'EADDRINUSE' || !autoPortFallback || port === 0) {
+      if (error?.code === 'EADDRINUSE') {
+        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+        throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
+          code: 'port_in_use',
+          exitCode: EXIT_CODES.CONFLICT,
+          retryable: false,
+          recovery: `cms-playground start ${cmsFlag} --port=0`,
+          suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
+    const candidates = [];
+    const maxCandidate = Math.min(port + 20, 65535);
+    for (let nextPort = port + 1; nextPort <= maxCandidate; nextPort++) {
+      candidates.push(nextPort);
+    }
+    candidates.push(0);
+
+    for (const candidate of candidates) {
+      try {
+        await listenOnce(server, candidate, host);
+        const boundPort = server.address()?.port ?? candidate;
+        if (!quiet) {
+          log(`Port ${port} is in use; using port ${boundPort} instead.`);
+        }
+        return boundPort;
+      } catch (retryError) {
+        if (retryError?.code === 'EADDRINUSE' && candidate !== 0) {
+          continue;
+        }
+        if (retryError?.code === 'EADDRINUSE') {
+          const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+          throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
+            code: 'port_in_use',
+            exitCode: EXIT_CODES.CONFLICT,
+            retryable: false,
+            recovery: `cms-playground start ${cmsFlag} --port=0`,
+            suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
+            cause: retryError,
+          });
+        }
+        throw retryError;
+      }
+    }
+  }
+}
+
 async function resolvePublisherOrThrow(targetName) {
   const { getPublisher, listPublishers } = await loadStaticModule();
   const name = targetName ?? 'local';
@@ -778,6 +850,7 @@ export async function startPlayground({
   version = null,
   phpVersion = null,
   port = 8790,
+  autoPortFallback = false,
   host = '127.0.0.1',
   listen = true,
   site = null,
@@ -818,6 +891,7 @@ export async function startPlayground({
 
   let handleRequest = null;
   let server = null;
+  let boundPort = port || 8790;
 
   if (listen) {
     server = http.createServer((request, response) => {
@@ -830,31 +904,16 @@ export async function startPlayground({
       return handleRequest(request, response);
     });
 
-    try {
-      await new Promise((resolveListen, rejectListen) => {
-        server.once('error', rejectListen);
-        server.listen(port, host, () => {
-          server.off('error', rejectListen);
-          resolveListen();
-        });
-      });
-    } catch (error) {
-      if (error?.code === 'EADDRINUSE') {
-        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
-        throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
-          code: 'port_in_use',
-          exitCode: EXIT_CODES.CONFLICT,
-          retryable: false,
-          recovery: `cms-playground start ${cmsFlag} --port=0`,
-          suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
-          cause: error,
-        });
-      }
-      throw error;
-    }
+    boundPort = await listenWithFallback(server, {
+      port,
+      host,
+      autoPortFallback,
+      adapter,
+      quiet: quiet || verbosity === 'quiet',
+      log,
+    });
   }
 
-  const boundPort = server ? (server.address()?.port ?? port) : (port || 8790);
   const boundUrl = `http://${host}:${boundPort}`;
 
   let booted;
