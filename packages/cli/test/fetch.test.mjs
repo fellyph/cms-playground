@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { EXIT_CODES } from '@cms-playground/core';
 import { parseCliArgs } from '../src/cli.js';
-import { extractPhpErrors, fetchPlaygroundPage } from '../src/fetch.js';
+import { extractPhpErrors, fetchPlaygroundPage, summarizeHtmlBody } from '../src/fetch.js';
 
 const tempDirs = [];
 
@@ -238,5 +238,41 @@ describe('@cms-playground/cli fetch command', () => {
     assert.equal(result.method, 'POST');
     assert.equal(result.body, '{"created":true}');
     assert.equal(bodyText, '{"created":true}');
+  });
+
+  it('summarizes HTML title and bounded excerpt via summarizeHtmlBody and --summary', async () => {
+    const html = `<!doctype html><html><head><title>Joomla &amp; Demo</title><style>body{color:red}</style></head><body><script>var x=1;</script><h1>Welcome</h1><p>Hello ${'world '.repeat(100)}</p></body></html>`;
+    const summary = summarizeHtmlBody(html, { maxExcerptChars: 80 });
+    assert.equal(summary.title, 'Joomla & Demo');
+    assert.ok(summary.excerpt.startsWith('Welcome Hello world'));
+    assert.ok(summary.excerpt.endsWith('...'));
+    assert.equal(summary.excerpt.includes('color:red'), false);
+    assert.equal(summary.excerpt.includes('var x=1'), false);
+
+    const parsed = parseCliArgs(['fetch', '/', '--joomla', '--summary', '--json']);
+    assert.equal(parsed.options.summary, true);
+
+    const { result } = await fetchPlaygroundPage({
+      adapter: mockAdapter,
+      path: '/',
+      summary: true,
+      log: () => {},
+      startPlaygroundImpl: async () => ({
+        url: 'http://127.0.0.1:9999',
+        version: '5.4',
+        phpVersion: '8.4',
+        close: async () => {},
+      }),
+      fetchImpl: async () => ({
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'text/html' }),
+        arrayBuffer: async () => Buffer.from('<html><head><title>Test Page</title></head><body><p>Compact content</p></body></html>'),
+      }),
+    });
+
+    assert.equal(result.title, 'Test Page');
+    assert.equal(result.excerpt, 'Compact content');
+    assert.equal(result.status, 200);
   });
 });

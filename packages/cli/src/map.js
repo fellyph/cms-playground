@@ -20,6 +20,15 @@ const SHARED_CMS_RUNTIME_FLAGS = Object.freeze([
   { name: '--auto-mount', value: '[dir]', description: 'Auto-detect and mount a CMS extension/plugin/theme (default: CWD)' },
 ]);
 
+const STATIC_PUBLISH_FLAGS = Object.freeze([
+  { name: '--base-url', value: '<url>', description: 'Canonical production base URL for static export (default: relative paths)' },
+  { name: '--target', value: '<name>', description: 'Static publish target (default: local)' },
+  { name: '--clean', value: null, description: 'Remove stale files from previous static publish manifest' },
+  { name: '--fail-on-error', value: null, description: 'Exit non-zero if static crawl encounters broken internal links' },
+  { name: '--max-pages', value: '<number>', description: 'Maximum HTML pages to crawl during static export (default: 500)' },
+  { name: '--exclude', value: '<prefix>', repeatable: true, description: 'Additional URL prefix to skip during static export' },
+]);
+
 function buildCmsSelectionFlags(adapters) {
   return adapters.map((adapter) => ({
     name: `--${adapter.name}`,
@@ -47,6 +56,8 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS,
         { name: '--port', value: '<number>', description: 'Local HTTP port (default: 8790, 0 for ephemeral)' },
         { name: '--host', value: '<address>', description: 'Bind address (default: 127.0.0.1)' },
+        { name: '--publish-static', value: '[dir]', description: 'Enable static publishing on start via /__publish (default dir: ./dist)' },
+        ...STATIC_PUBLISH_FLAGS,
         ...GLOBAL_FLAGS,
       ],
     },
@@ -59,6 +70,7 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS.map((flag) =>
           flag.name === '--blueprint' ? { ...flag, required: true } : flag
         ),
+        { name: '--dry-run', value: null, description: 'Validate Blueprint JSON and step schemas without booting PHP-WASM' },
         ...GLOBAL_FLAGS,
       ],
     },
@@ -69,6 +81,18 @@ export function buildCliMap() {
       flags: [
         ...cmsFlags,
         { name: '--output', value: '<path>', required: true, description: 'Output .zip path for build-snapshot' },
+        ...SHARED_CMS_RUNTIME_FLAGS,
+        ...GLOBAL_FLAGS,
+      ],
+    },
+    {
+      id: 'publish-static',
+      usage: 'cms-playground publish-static --<cms>[=<version>] [--output=./dist] [--base-url=<url>] [options]',
+      description: 'Boot a CMS headlessly and export/publish a static version of the site',
+      flags: [
+        ...cmsFlags,
+        { name: '--output', value: '<path>', description: 'Output directory for publish-static (default: ./dist)' },
+        ...STATIC_PUBLISH_FLAGS,
         ...SHARED_CMS_RUNTIME_FLAGS,
         ...GLOBAL_FLAGS,
       ],
@@ -92,6 +116,7 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS,
         { name: '--status', value: null, description: 'Report HTTP status line only' },
         { name: '--headers', value: null, description: 'Include HTTP response headers' },
+        { name: '--summary', value: null, description: 'Extract HTML <title> and bounded text excerpt' },
         { name: '--body', value: null, description: 'Print response body to stdout (and include body in --json)' },
         { name: '--method', value: '<verb>', description: 'HTTP request method (default: GET)' },
         { name: '--header', value: '<name: value>', repeatable: true, description: 'Custom HTTP request header' },
@@ -227,6 +252,10 @@ export function buildCliPaths(map = buildCliMap()) {
   }
 
   for (const adapter of map.adapters) {
+    paths.push(`cms-playground publish-static --${adapter.name}`);
+  }
+
+  for (const adapter of map.adapters) {
     if (adapter.cliEntrypoint) {
       paths.push(`cms-playground cli --${adapter.name} -- <args...>`);
     }
@@ -242,6 +271,8 @@ export function buildCliPaths(map = buildCliMap()) {
   paths.push('cms-playground cache ls');
   paths.push('cms-playground cache clear');
   paths.push('cms-playground mcp');
+  paths.push('cms-playground docs');
+  paths.push('cms-playground docs --all --json');
   paths.push('cms-playground list');
   paths.push('cms-playground map');
   paths.push('cms-playground map --json');

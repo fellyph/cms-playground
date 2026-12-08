@@ -287,6 +287,36 @@ describe('CLI E2E: run-blueprint, start --blueprint, and build-snapshot', () => 
     }
   });
 
+  it('validates run-blueprint --dry-run offline and fails with exit code 2 + pointer on invalid steps', async () => {
+    const tmp = createTempDir('e2e-bp-dry-run-');
+    try {
+      const validBp = join(tmp.dir, 'valid.json');
+      writeFileSync(
+        validBp,
+        JSON.stringify({
+          steps: [{ step: 'setGlobalConfig', values: { sitename: 'Dry Run Site' } }],
+        })
+      );
+
+      const okRes = await runCliProcess(['run-blueprint', '--joomla', `--blueprint=${validBp}`, '--dry-run', '--json']);
+      assert.equal(okRes.exitCode, 0, okRes.stderr);
+      const okPayload = JSON.parse(okRes.stdout);
+      assert.equal(okPayload.data.dryRun, true);
+      assert.equal(okPayload.data.valid, true);
+      assert.equal(okPayload.data.stepsCount, 1);
+
+      const badBp = join(tmp.dir, 'bad.json');
+      writeFileSync(badBp, JSON.stringify({ steps: [{ step: 'nopeStep' }] }));
+      const badRes = await runCliProcess(['run-blueprint', '--joomla', `--blueprint=${badBp}`, '--dry-run', '--json']);
+      assert.equal(badRes.exitCode, 2);
+      const badPayload = JSON.parse(badRes.stderr);
+      assert.equal(badPayload.error.code, 'invalid_blueprint_step');
+      assert.equal(badPayload.error.pointer, '/steps/0/step');
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
   it('starts WordPress with --blueprint (defineWpConfigConsts) and serves the configured constant', async () => {
     const tmp = createTempDir('e2e-wp-bp-');
     try {
