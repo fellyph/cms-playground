@@ -116,6 +116,8 @@ Options:
   --port=<number>                Local HTTP port (default: 8790, 0 for ephemeral)
   --host=<address>               Bind address (default: 127.0.0.1)
   --ready-file=<path>            Atomically write JSON ready receipt to <path> when listening
+  --login                        Enable local /__login auto-login endpoint on start
+  --open                         Open the local site (or /__login) URL in your default browser on start
   --site=<dir>                   Mount an existing local site directory instead of a fresh bundle
   --reset                        Re-initialize a persistent --site directory from a fresh bundle
   --blueprint=<src>              Blueprint JSON file path or URL to execute after boot
@@ -149,9 +151,13 @@ Setup Agent Options (cms-playground setup agent):
   --force                        Overwrite locally modified skill files
 
 Fetch Options (cms-playground fetch [path]):
-  --status                       Report HTTP status line
+  --status                       Report HTTP status line only
   --headers                      Include HTTP response headers
   --summary                      Extract HTML <title> and bounded text excerpt without dumping raw HTML
+  --body                         Print response body to stdout (and include body in --json)
+  --method=<verb>                HTTP method (default: GET)
+  --header=<name: value>         Custom HTTP request header (repeatable)
+  --data=<payload>               HTTP request body payload (for POST, PUT, PATCH)
   --output=<file>                Write response body to a file
   --verify-status=<code>         Exit non-zero if HTTP status does not equal <code>
   --fail-on-php-error            Exit non-zero if PHP warnings, notices, or fatal errors are detected
@@ -250,6 +256,8 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     blueprint: null,
     output: null,
     publishStatic: null,
+    login: false,
+    open: false,
     baseUrl: null,
     target: 'local',
     clean: false,
@@ -274,7 +282,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
     force: false,
     status: false,
     headers: false,
+    body: false,
     summary: false,
+    method: 'GET',
+    requestHeaders: {},
+    data: null,
     verifyStatus: null,
     failOnPhpError: false,
     verbosity: 'normal',
@@ -354,6 +366,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
       continue;
     }
 
+    if (arg === '--body') {
+      options.body = true;
+      continue;
+    }
+
     if (arg === '--summary') {
       options.summary = true;
       continue;
@@ -366,6 +383,16 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
 
     if (arg === '--reset') {
       options.reset = true;
+      continue;
+    }
+
+    if (arg === '--login') {
+      options.login = true;
+      continue;
+    }
+
+    if (arg === '--open') {
+      options.open = true;
       continue;
     }
 
@@ -494,6 +521,36 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           break;
         case 'agent':
           options.agents.push(nextValue());
+          break;
+        case 'method': {
+          const verb = nextValue().trim().toUpperCase();
+          if (!/^[A-Z]+$/.test(verb)) {
+            throw new PlaygroundError(`Invalid HTTP method: ${verb}`, {
+              code: 'invalid_option',
+              exitCode: EXIT_CODES.VALIDATION,
+              suggestions: ['Pass a valid HTTP method such as GET, POST, PUT, PATCH, DELETE, or HEAD.'],
+            });
+          }
+          options.method = verb;
+          break;
+        }
+        case 'header': {
+          const rawHeader = nextValue();
+          const colonIdx = rawHeader.indexOf(':');
+          const headerName = colonIdx === -1 ? '' : rawHeader.slice(0, colonIdx).trim();
+          const headerVal = colonIdx === -1 ? '' : rawHeader.slice(colonIdx + 1).trim();
+          if (colonIdx === -1 || !headerName) {
+            throw new PlaygroundError(`Invalid --header value "${rawHeader}". Expected "Name: Value".`, {
+              code: 'invalid_option',
+              exitCode: EXIT_CODES.VALIDATION,
+              suggestions: ['Pass --header="Accept: application/json".'],
+            });
+          }
+          options.requestHeaders[headerName.toLowerCase()] = headerVal;
+          break;
+        }
+        case 'data':
+          options.data = nextValue();
           break;
         case 'verify-status': {
           const code = Number(nextValue());
@@ -951,6 +1008,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         autoMount: resolvedAutoMount,
         blueprintSource: resolvedBlueprint,
         publishStatic: publishStaticConfig,
+        autoLogin: options.login,
         verbosity: options.verbosity,
         quiet: effectiveQuiet,
         log: effectiveQuiet ? () => {} : reporter.log,
@@ -967,6 +1025,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       adminUrl: instance.adminUrl,
       port: instance.port,
       host: effectiveHostOption,
+      ...(instance.loginUrl ? { loginUrl: instance.loginUrl } : {}),
       ...(instance.publishUrl ? { publishUrl: instance.publishUrl, publishOutputDir: instance.publishOutputDir } : {}),
       username: instance.username,
       password: instance.password,
@@ -1000,6 +1059,15 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       console.log('');
       console.log(ui.renderStartBanner({ adapter, instance, durationMs, siteDir: resolvedSite }));
       reporter.startRequestLogging();
+    }
+
+    if (options.open) {
+      const { openInBrowser } = await import('./open-browser.js');
+      openInBrowser(instance.loginUrl ?? instance.url, {
+        env,
+        agentMode: options.agentMode,
+        json: options.json,
+      });
     }
 
     const shutdown = async () => {
@@ -1338,9 +1406,13 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       fetched = await fetchPlaygroundPage({
         adapter,
         path: subcommand ?? '/',
+        method: options.method,
+        requestHeaders: options.requestHeaders,
+        requestBody: options.data,
         version: resolvedCmsVersion,
         phpVersion: effectivePhpOption,
         site: resolvedSite,
+        reset: options.reset,
         mountsBeforeInstall: effectiveMountsBeforeInstall,
         mounts: effectiveMounts,
         autoMount: resolvedAutoMount,
@@ -1349,6 +1421,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         quiet: effectiveQuiet,
         showStatus: options.status,
         showHeaders: options.headers,
+        showBody: options.body,
         summary: options.summary,
         outputPath: resolvedOutput,
         verifyStatus: options.verifyStatus,
@@ -1360,28 +1433,42 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       throw error;
     }
     stderrReporter.stop();
-    const { result } = fetched;
+    const { result, bodyText } = fetched;
 
     if (options.json) {
       emitJson(result);
     } else if (!options.quiet) {
-      console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
-      if (options.headers && result.headers) {
-        for (const [name, value] of Object.entries(result.headers)) {
-          console.log(`${name}: ${value}`);
+      const statusOnly = options.status && !options.headers && !options.body && !options.summary && !result.output;
+      if (statusOnly) {
+        console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
+      } else if (options.body && !options.status && !options.headers && !options.summary && !result.output) {
+        console.log(bodyText);
+        if (result.phpErrors.length > 0) {
+          console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
         }
-      }
-      if (options.summary) {
-        console.log(`Title: ${result.title ?? '(none)'}`);
-        if (result.excerpt) {
-          console.log(`Excerpt: ${result.excerpt}`);
+      } else {
+        console.log(`HTTP ${result.status}${result.statusText ? ` ${result.statusText}` : ''}`);
+        if (options.headers && result.headers) {
+          for (const [name, value] of Object.entries(result.headers)) {
+            console.log(`${name}: ${value}`);
+          }
         }
-      }
-      if (result.output) {
-        console.log(`Fetched ${result.path} -> ${result.output} (${result.bytes} bytes).`);
-      }
-      if (result.phpErrors.length > 0) {
-        console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
+        if (options.summary) {
+          console.log(`Title: ${result.title ?? '(none)'}`);
+          if (result.excerpt) {
+            console.log(`Excerpt: ${result.excerpt}`);
+          }
+        }
+        if (options.body) {
+          console.log('');
+          console.log(bodyText);
+        }
+        if (result.output) {
+          console.log(`Fetched ${result.path} -> ${result.output} (${result.bytes} bytes).`);
+        }
+        if (result.phpErrors.length > 0) {
+          console.error(`PHP errors detected (${result.phpErrors.length}): ${result.phpErrors[0]}`);
+        }
       }
     }
 

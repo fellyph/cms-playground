@@ -1165,6 +1165,28 @@ describe('CLI E2E: fetch one-shot HTTP verification', () => {
       ]);
       assert.notEqual(phpErrRes.exitCode, 0);
       assert.equal(JSON.parse(phpErrRes.stderr.trim()).error.code, 'php_error_detected');
+
+      // --status prints only HTTP status line, and --body prints response body to stdout.
+      const statusOnlyRes = await runCliProcess([
+        'fetch',
+        '/php-warning.php',
+        '--joomla',
+        `--site=${siteDir}`,
+        '--status',
+      ]);
+      assert.equal(statusOnlyRes.exitCode, 0, statusOnlyRes.stderr);
+      assert.equal(statusOnlyRes.stdout.trim(), 'HTTP 200 OK');
+      assert.equal(statusOnlyRes.stderr.includes('PHP errors detected'), false);
+
+      const bodyRes = await runCliProcess([
+        'fetch',
+        '/',
+        '--joomla',
+        `--site=${siteDir}`,
+        '--body',
+      ]);
+      assert.equal(bodyRes.exitCode, 0, bodyRes.stderr);
+      assert.equal(JSON.parse(bodyRes.stdout.trim()).cms, 'joomla-fixture');
     } finally {
       tmp.cleanup();
     }
