@@ -47,6 +47,7 @@ export function buildCliMap() {
         ...SHARED_CMS_RUNTIME_FLAGS,
         { name: '--port', value: '<number>', description: 'Local HTTP port (default: 8790, 0 for ephemeral)' },
         { name: '--host', value: '<address>', description: 'Bind address (default: 127.0.0.1)' },
+        { name: '--ready-file', value: '<path>', description: 'Atomically write JSON ready receipt to <path> when listening' },
         ...GLOBAL_FLAGS,
       ],
     },

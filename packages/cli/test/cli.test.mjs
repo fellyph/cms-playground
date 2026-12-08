@@ -17,13 +17,19 @@ describe('@cms-playground/cli parseCliArgs', () => {
   });
 
   it('parses start --joomla=6.2 with php and port', () => {
-    const parsed = parseCliArgs(['start', '--joomla=6.2', '--php=8.3', '--port=9000']);
+    const parsed = parseCliArgs(['start', '--joomla=6.2', '--php=8.3', '--port=9000', '--ready-file=./nested/ready.json']);
 
     assert.equal(parsed.command, 'start');
     assert.equal(parsed.cms, 'joomla');
     assert.equal(parsed.cmsVersion, '6.2');
     assert.equal(parsed.options.php, '8.3');
     assert.equal(parsed.options.port, 9000);
+    assert.equal(parsed.options.readyFile, './nested/ready.json');
+
+    assert.throws(
+      () => parseCliArgs(['start', '--joomla', '--ready-file=']),
+      (err) => err instanceof PlaygroundError && err.code === 'missing_option' && err.exitCode === EXIT_CODES.VALIDATION
+    );
   });
 
   it('parses start --wp and --wordpress alias', () => {
