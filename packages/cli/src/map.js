@@ -1,6 +1,7 @@
 // Dynamic machine-readable CLI and Blueprint catalog for `cms-playground map`.
 
 import { CORE_STEPS, CORE_STEP_SCHEMAS, listAdapters } from '@cms-playground/core';
+import { builtinAdapters } from './builtin-adapters.js';
 
 const GLOBAL_FLAGS = Object.freeze([
   { name: '--cwd', value: '<path>', description: 'Resolve relative paths from <path>' },
@@ -11,14 +12,6 @@ const GLOBAL_FLAGS = Object.freeze([
 ]);
 
 const GLOBAL_FLAG_NAMES = new Set(GLOBAL_FLAGS.map((flag) => flag.name));
-
-const BUILTIN_ADAPTER_FALLBACKS = Object.freeze([
-  { name: 'joomla', aliases: ['joomla'], label: 'Joomla', defaultVersion: 'latest', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/administrator/', cliEntrypoint: 'cli/joomla.php' },
-  { name: 'wp', aliases: ['wp', 'wordpress'], label: 'WordPress', defaultVersion: 'latest', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/wp-admin/', cliEntrypoint: null },
-  { name: 'drupal', aliases: ['drupal'], label: 'Drupal', defaultVersion: '11.4.13', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/user/login', cliEntrypoint: null },
-  { name: 'typo3', aliases: ['typo3'], label: 'TYPO3', defaultVersion: '13', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/typo3', cliEntrypoint: 'vendor/bin/typo3' },
-  { name: 'kirby', aliases: ['kirby'], label: 'Kirby', defaultVersion: '5.6.4', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/panel', cliEntrypoint: null },
-]);
 
 const REMOTE_MOUNT_FLAGS = Object.freeze([
   { name: '--remote-mount', aliases: ['--remote'], value: '<uri>', description: 'Mount a remote site repository or Spacefast source URI' },
@@ -40,7 +33,7 @@ const STATIC_PUBLISH_FLAGS = Object.freeze([
 ]);
 
 const SHARED_CMS_RUNTIME_FLAGS = Object.freeze([
-  { name: '--php', value: '<version>', description: 'PHP version (e.g. 8.3, 8.4, 8.5)' },
+  { name: '--php', value: '<version>', description: 'PHP version supported by the selected CMS' },
   { name: '--site', value: '<dir>', description: 'Mount an existing local site directory instead of a fresh bundle' },
   { name: '--reset', value: null, description: 'Re-initialize a persistent --site directory from a fresh bundle' },
   { name: '--blueprint', value: '<file|url>', description: 'Blueprint JSON file path or URL to execute after boot' },
@@ -54,7 +47,11 @@ function buildCmsSelectionFlags(adapters) {
     name: `--${adapter.name}`,
     aliases: (adapter.aliases ?? []).filter((a) => a !== adapter.name).map((a) => `--${a}`),
     value: '[version]',
-    description: `Run ${adapter.label} (default: ${adapter.defaultVersion ?? 'latest'})`,
+    description: [
+      `Run ${adapter.label} (default: ${adapter.defaultVersion ?? 'latest'})`,
+      adapter.supportedPhp?.length && `PHP ${adapter.supportedPhp.join(', ')} (default ${adapter.defaultPhp})`,
+      adapter.cliEntrypoint && `CLI ${adapter.cliEntrypoint}`,
+    ].filter(Boolean).join(' · '),
   }));
 }
 
@@ -63,7 +60,7 @@ function buildCmsSelectionFlags(adapters) {
  */
 export function buildCliMap() {
   const loadedAdapters = listAdapters();
-  const registeredAdapters = loadedAdapters.length > 0 ? loadedAdapters : BUILTIN_ADAPTER_FALLBACKS;
+  const registeredAdapters = loadedAdapters.length > 0 ? loadedAdapters : builtinAdapters;
   const cmsFlags = buildCmsSelectionFlags(registeredAdapters);
   const cliAdapters = registeredAdapters.filter((a) => Boolean(a.cliEntrypoint));
 
@@ -144,9 +141,9 @@ export function buildCliMap() {
     {
       id: 'cli',
       usage: 'cms-playground cli --<cms>[=<version>] [options] -- <cms-cli-args...>',
-      description: 'Run the CMS\'s native CLI (e.g. cli/joomla.php) in PHP-WASM',
+      description: 'Run the CMS\'s native CLI in PHP-WASM',
       flags: [
-        ...buildCmsSelectionFlags(cliAdapters.length > 0 ? cliAdapters : registeredAdapters),
+        ...buildCmsSelectionFlags(cliAdapters),
         ...SHARED_CMS_RUNTIME_FLAGS,
         ...GLOBAL_FLAGS,
       ],
@@ -418,7 +415,7 @@ export function renderCommandHelp(cmdDef) {
 export function renderGlobalHelp(cliMap = buildCliMap()) {
   const commands = cliMap.commands ?? [];
   const cmsFlags = buildCmsSelectionFlags(
-    (cliMap.adapters ?? []).length > 0 ? cliMap.adapters : BUILTIN_ADAPTER_FALLBACKS
+    (cliMap.adapters ?? []).length > 0 ? cliMap.adapters : builtinAdapters
   );
   const cmsFlagNames = new Set(cmsFlags.map((f) => f.name));
 

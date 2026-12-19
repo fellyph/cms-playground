@@ -1094,6 +1094,10 @@ main {
   transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
+.choice-pill[hidden] {
+  display: none;
+}
+
 .choice-pill:hover {
   border-color: var(--border-hover);
 }

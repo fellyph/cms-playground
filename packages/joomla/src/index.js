@@ -1,6 +1,7 @@
 // Joomla adapter for @cms-playground.
 // Reuses the pre-installed SQLite bundles published by joomla-projects/joomla-playground.
 
+import metadata from './metadata.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
@@ -394,18 +395,11 @@ async function resolveVersionsManifest(baseUrl, cacheDir, requestedVersion) {
 }
 
 export const joomlaAdapter = {
-  name: 'joomla',
-  label: 'Joomla',
-  aliases: ['joomla'],
-  defaultPhp: '8.4',
-  supportedPhp: ['8.3', '8.4', '8.5'],
-  defaultVersion: 'latest',
-  adminPath: '/administrator/',
+  ...metadata,
   statePaths: ['data', 'images', 'configuration.php'],
   staticExport: {
     exclude: ['/administrator', '/api', '/component/users', '/component/mailto', '/component/finder'],
   },
-  cliEntrypoint: 'cli/joomla.php',
   blueprintSteps,
   blueprintStepSchemas,
 

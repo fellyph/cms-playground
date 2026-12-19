@@ -15,19 +15,11 @@ import { getAdapter, listAdapters, registerAdapter } from '@cms-playground/core/
 import { EXIT_CODES, PlaygroundError, classifyError, toErrorPayload } from '@cms-playground/core/errors';
 import { parseMountSpec } from '@cms-playground/core/runtime';
 import { buildCliMap, findCommandHelp, renderCommandHelp, renderGlobalHelp } from './map.js';
+import { builtinAliases } from './builtin-adapters.js';
 import { loadProjectConfig } from './project-config.js';
 import { createUi } from './ui.js';
 
 const CMS_COMMANDS = new Set(['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'sync', 'cli', 'fetch']);
-
-const BUILTIN_ADAPTER_ALIASES = Object.freeze({
-  joomla: 'joomla',
-  wp: 'wp',
-  wordpress: 'wp',
-  drupal: 'drupal',
-  typo3: 'typo3',
-  kirby: 'kirby',
-});
 
 const BUILTIN_ADAPTER_LOADERS = {
   joomla: async () => (await import('@cms-playground/joomla')).joomlaAdapter,
@@ -38,7 +30,7 @@ const BUILTIN_ADAPTER_LOADERS = {
 };
 
 export async function ensureBuiltinAdapter(name) {
-  const canonical = BUILTIN_ADAPTER_ALIASES[String(name ?? '').toLowerCase()] ?? name;
+  const canonical = builtinAliases[String(name ?? '').toLowerCase()] ?? name;
   const existing = getAdapter(canonical);
   if (existing) {
     return existing;
@@ -342,7 +334,7 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
       }
 
       // Check if flag matches a built-in or registered CMS adapter (--joomla, --wp, --wordpress, ...).
-      const matchedCmsName = BUILTIN_ADAPTER_ALIASES[key.toLowerCase()] ?? getAdapter(key)?.name ?? null;
+      const matchedCmsName = builtinAliases[key.toLowerCase()] ?? getAdapter(key)?.name ?? null;
 
       if (matchedCmsName) {
         if (cms && cms !== matchedCmsName) {
@@ -931,7 +923,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   const envBlueprintRaw = typeof env?.CMS_PLAYGROUND_BLUEPRINT === 'string' ? env.CMS_PLAYGROUND_BLUEPRINT.trim() : '';
 
   const normalizeCmsName = (name) =>
-    BUILTIN_ADAPTER_ALIASES[String(name ?? '').toLowerCase()] ?? getAdapter(name)?.name ?? null;
+    builtinAliases[String(name ?? '').toLowerCase()] ?? getAdapter(name)?.name ?? null;
 
   let resolvedCms = cms;
   let resolvedCmsVersion = cmsVersion;
