@@ -41,6 +41,9 @@ describe('@cms-playground/core static publishing', () => {
       '<img src="/assets/logo.png" srcset="/assets/logo.png 1x, http://127.0.0.1:8790/assets/hero-2x.png 2x">',
       '<div style="background: url(\'/assets/logo.png\')"></div>',
       '<form action="/wp-comments-post.php"></form>',
+      '<form method="get" action="http://127.0.0.1:8790/"></form>',
+      '<form action="http://127.0.0.1:8790/contact" method="post"></form>',
+      '<form method="get" action="https://search.example.com/"></form>',
     ].join('\n');
 
     const relativeOut = rewriteHtml(html, {
@@ -60,6 +63,9 @@ describe('@cms-playground/core static publishing', () => {
     assert.ok(relativeOut.includes('srcset="../../assets/logo.png 1x, ../../assets/hero-2x.png 2x"'));
     assert.ok(relativeOut.includes("url('../../assets/logo.png')"));
     assert.ok(relativeOut.includes('action="/wp-comments-post.php"'));
+    assert.ok(relativeOut.includes('action="../../index.html"'));
+    assert.ok(relativeOut.includes('action="http://127.0.0.1:8790/contact"'));
+    assert.ok(relativeOut.includes('action="https://search.example.com/"'));
 
     const baseUrlOut = rewriteHtml(html, {
       currentOutputPath: 'blog/post/index.html',
@@ -73,6 +79,7 @@ describe('@cms-playground/core static publishing', () => {
     assert.ok(baseUrlOut.includes('href="https://example.com/docs/assets/app.css"'));
     assert.ok(baseUrlOut.includes('href="https://example.com/docs/"'));
     assert.ok(baseUrlOut.includes('href="https://example.com/docs/about/#team"'));
+    assert.ok(baseUrlOut.includes('action="https://example.com/docs/"'));
 
     const cssOut = rewriteCss('body { background: url("/assets/logo.png"); } @import "/assets/app.css";', {
       currentOutputPath: 'assets/theme.css',

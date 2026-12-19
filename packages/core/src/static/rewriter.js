@@ -485,7 +485,15 @@ export function rewriteHtml(html, context) {
     return '';
   });
 
-  // Rewrite standard + lazy-load + SVG URL attributes (skip <form action=...>).
+  // GET search forms can point at the local homepage. Preserve dynamic POST endpoints.
+  out = out.replace(/<form\b[^>]*>/gi, (form) => {
+    if (/\smethod\s*=\s*["']?post\b/i.test(form)) return form;
+    return form.replace(/(\saction\s*=\s*)(["'])(https?:\/\/[^"']+)\2/i, (match, prefix, quote, url) => {
+      return `${prefix}${quote}${rewriteUrl(url, context)}${quote}`;
+    });
+  });
+
+  // Rewrite standard + lazy-load + SVG URL attributes.
   out = out.replace(
     /(\s(?:href|src|poster|data|data-src|data-bg|data-background|xlink:href)\s*=\s*)(["'])([^"']*)\2/gi,
     (match, prefix, quote, value) => {
