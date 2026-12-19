@@ -31,7 +31,7 @@ test('builder, fallback catalog and help agree with registered CMS adapters', as
 
     for (const php of adapter.supportedPhp) {
       const { cliCommand, promptText } = buildCommand({ cms, php });
-      const expected = `npx @cms-playground/cli start ${flag}` + (php === adapter.defaultPhp ? '' : ` --php=${php}`);
+      const expected = `npx @cms-playground/cli start ${flag}=${adapter.defaultVersion} --php=${php}`;
       assert.equal(cliCommand, expected);
       assert.ok(promptText.includes(expected));
       assert.ok(promptText.includes(`${adapter.label} sandbox on PHP ${php}`));
@@ -40,22 +40,36 @@ test('builder, fallback catalog and help agree with registered CMS adapters', as
     const native = buildCommand({ cms, command: 'cli' });
     const expectedCommand = adapter.cliEntrypoint ? 'cli' : 'start';
     const args = { joomla: ' -- user:list', typo3: ' -- cache:flush' };
-    assert.equal(native.cliCommand, `npx @cms-playground/cli ${expectedCommand} ${flag}${args[cms] ?? ''}`);
+    const defaults = `${flag}=${adapter.defaultVersion} --php=${adapter.defaultPhp}`;
+    assert.equal(native.cliCommand, `npx @cms-playground/cli ${expectedCommand} ${defaults}${args[cms] ?? ''}`);
     assert.ok(native.promptText.includes(native.cliCommand));
   }
+});
+
+test('copied Drupal defaults take precedence over CLI environment settings', async () => {
+  const { defaultVersion: cmsVersion, defaultPhp: php } = adapters.drupal;
+  const { cliCommand, promptText } = buildCommand({ cms: 'drupal', cmsVersion, php });
+  const cli = path.join(rootDir, 'packages/cli/bin/cms-playground.mjs');
+  const args = cliCommand.split(' ').slice(2);
+  const { stdout } = await execFileAsync(process.execPath, [cli, ...args, '--dry-run', '--json'], {
+    env: { ...process.env, CMS_PLAYGROUND_VERSION: 'latest', CMS_PLAYGROUND_PHP: '8.5' },
+  });
+  const { data } = JSON.parse(stdout);
+  assert.deepEqual([data.cms, data.version, data.phpVersion], ['drupal', cmsVersion, php]);
+  assert.ok(promptText.includes(cliCommand));
 });
 
 test('switching CMS revalidates the PHP version and native command together', () => {
   const joomla = buildCommand({ cms: 'joomla', command: 'cli', php: '8.5' });
   const typo3 = buildCommand({ ...joomla, cms: 'typo3' });
   assert.equal(typo3.php, '8.4');
-  assert.equal(typo3.cliCommand, 'npx @cms-playground/cli cli --typo3 -- cache:flush');
+  assert.equal(typo3.cliCommand, 'npx @cms-playground/cli cli --typo3=13 --php=8.4 -- cache:flush');
   const wp = buildCommand({ ...typo3, cms: 'wp' });
-  assert.equal(wp.cliCommand, 'npx @cms-playground/cli start --wp');
+  assert.equal(wp.cliCommand, 'npx @cms-playground/cli start --wp=latest --php=8.4');
   assert.ok(wp.promptText.includes(wp.cliCommand));
   assert.doesNotMatch(wp.promptText, /cache:flush|native|TYPO3/);
   const drupal = buildCommand({ cms: 'drupal', cmsVersion: 'latest' });
-  assert.equal(drupal.cliCommand, 'npx @cms-playground/cli start --drupal=latest');
+  assert.equal(drupal.cliCommand, 'npx @cms-playground/cli start --drupal=latest --php=8.4');
 });
 
 test('website/app.js passes Node syntax check', async () => {
@@ -77,6 +91,9 @@ test('buildSite outputs complete static bundle with .nojekyll and CLI version', 
     assert.ok(entries.includes('.nojekyll'));
 
     const html = await fs.readFile(path.join(tmpDir, 'index.html'), 'utf8');
+    const drupalFlags = `--drupal=${adapters.drupal.defaultVersion} --php=${adapters.drupal.defaultPhp}`;
+    assert.ok(html.includes(`data-hero-cmd="npx @cms-playground/cli start ${drupalFlags} --auto-mount"`));
+    assert.ok(html.includes(`data-copy-text="npx @cms-playground/cli fetch / ${drupalFlags} --auto-mount`));
     assert.match(html, new RegExp(`PHP-WASM CLI v${result.version.replaceAll('.', '\\.')}`));
     for (const token of [
       'npx @cms-playground/cli start --joomla',

@@ -7,6 +7,12 @@ export const COMMAND_OUTPUT_DEFAULTS = Object.freeze({
   "publish-static": "./dist",
 });
 
+// The published CLI and the user's environment may have different defaults.
+export function versionFlags(cms, cmsVersion, php) {
+  const adapter = adapters[cms];
+  return `--${cms}=${cmsVersion || adapter.defaultVersion} --php=${php || adapter.defaultPhp}`;
+}
+
 export function buildCommand({
   cms, command = "start", php, cmsVersion = "", port = "8790", fetchPath = "/",
   cliArgs = "", outputPath, autoMount, useBlueprint, jsonOutput, debugVerbosity,
@@ -15,19 +21,12 @@ export function buildCommand({
   if (!adapter.cliEntrypoint && command === "cli") command = "start";
   if (!adapter.supportedPhp.includes(php)) php = adapter.defaultPhp;
 
-  const flag = "--" + cms;
-  const cmsWithVersion =
-    cmsVersion && cmsVersion.toLowerCase() !== adapter.defaultVersion.toLowerCase()
-      ? `${flag}=${cmsVersion}`
-      : flag;
-
   const parts = ["npx @cms-playground/cli", command];
   if (command === "fetch") {
     parts.push(fetchPath.startsWith("/") ? fetchPath : `/${fetchPath}`);
   }
-  parts.push(cmsWithVersion);
+  parts.push(versionFlags(cms, cmsVersion, php));
 
-  if (php && php !== adapter.defaultPhp) parts.push(`--php=${php}`);
   if (command === "start" && port && port !== "8790") parts.push(`--port=${port}`);
   if (command !== "cli" && autoMount) parts.push("--auto-mount");
   if (command === "run-blueprint" || (command !== "cli" && useBlueprint)) {

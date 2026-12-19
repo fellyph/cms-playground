@@ -1,5 +1,5 @@
 import adapters from "./adapters.js";
-import { buildCommand, COMMAND_OUTPUT_DEFAULTS, DEFAULT_CLI_ARGS } from "./builder.js";
+import { buildCommand, COMMAND_OUTPUT_DEFAULTS, DEFAULT_CLI_ARGS, versionFlags } from "./builder.js";
 
 // Feature-detect native Popover API and load polyfill only when missing.
 if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
@@ -463,6 +463,7 @@ outputTabs.forEach((tab, index) => {
    6. Drop-in Agent Instructions (AGENTS.md / CLAUDE.md / Cursor / SKILL.md)
    ========================================================================== */
 
+const drupalFlags = versionFlags("drupal");
 const AGENT_RULES = {
   agents: {
     filename: "AGENTS.md",
@@ -473,11 +474,11 @@ Use \`@cms-playground\` to verify Joomla, WordPress, Drupal, TYPO3, and Kirby pr
 ## Standard Workflows
 - **Start and auto-mount current project (JSON receipt on ephemeral port):**
   \`npx @cms-playground/cli start --joomla --auto-mount --port=0 --json\`
-  (Replace \`--joomla\` with \`--wp\`, \`--drupal\`, \`--typo3\`, or \`--kirby\`.)
+  (Replace \`--joomla\` with \`--wp\`, \`${drupalFlags}\`, \`--typo3\`, or \`--kirby\`.)
 - **Verify a route in one shot without leaving a server running:**
   \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\`
 - **Run a headless Blueprint (CI / smoke tests):**
-  \`npx @cms-playground/cli run-blueprint --drupal --blueprint=./blueprint.json --json\`
+  \`npx @cms-playground/cli run-blueprint ${drupalFlags} --blueprint=./blueprint.json --json\`
 - **Export a portable snapshot or static build:**
   \`npx @cms-playground/cli build-snapshot --wp --blueprint=./blueprint.json --output=./snapshot.zip\`
   \`npx @cms-playground/cli publish-static --kirby --output=./dist --clean --fail-on-error\`
@@ -503,7 +504,7 @@ When testing Joomla, WordPress, Drupal, TYPO3, or Kirby code in this repository,
 ## Commands
 - Start with auto-mount: \`npx @cms-playground/cli start --joomla --auto-mount --port=0 --json\`
 - One-shot HTTP check: \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\`
-- Headless Blueprint: \`npx @cms-playground/cli run-blueprint --drupal --blueprint=./blueprint.json --json\`
+- Headless Blueprint: \`npx @cms-playground/cli run-blueprint ${drupalFlags} --blueprint=./blueprint.json --json\`
 - Static export: \`npx @cms-playground/cli publish-static --kirby --output=./dist --clean --fail-on-error\`
 - Native CLI: \`npx @cms-playground/cli cli --typo3 -- cache:flush\`
 
@@ -524,7 +525,7 @@ alwaysApply: false
 
 - Never assume local PHP, Apache, or MySQL is installed.
 - Check available adapters and schemas offline with \`npx @cms-playground/cli map --json\`.
-- Verify routes in one command with \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\` (swap \`--wp\` for \`--joomla\`, \`--drupal\`, \`--typo3\`, or \`--kirby\`).
+- Verify routes in one command with \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\` (swap \`--wp\` for \`--joomla\`, \`${drupalFlags}\`, \`--typo3\`, or \`--kirby\`).
 - For non-interactive setup, run \`npx @cms-playground/cli run-blueprint\` with a \`blueprint.json\` validated against \`npx @cms-playground/cli docs adapter-steps\`.
 - Pass \`--cwd=<dir>\` when running from outside the extension directory and \`--verbosity=debug\` when diagnosing boot failures.`,
   },
@@ -542,7 +543,7 @@ Install directly with \`npx @cms-playground/cli setup agent\` instead of copying
 ## Quick Commands
 - \`npx @cms-playground/cli list --json\` to inspect all five CMS adapters and PHP versions
 - \`npx @cms-playground/cli start --joomla --auto-mount --port=0 --json\` to start a sandbox
-- \`npx @cms-playground/cli fetch / --drupal --auto-mount --verify-status=200 --fail-on-php-error --json\` for one-shot verification
+- \`npx @cms-playground/cli fetch / ${drupalFlags} --auto-mount --verify-status=200 --fail-on-php-error --json\` for one-shot verification
 - \`npx @cms-playground/cli run-blueprint --wp --blueprint=./blueprint.json --json\` for headless Blueprints
 - \`npx @cms-playground/cli publish-static --kirby --output=./dist --clean --fail-on-error\` for static export
 - \`npx @cms-playground/cli cli --typo3 -- cache:flush\` for native CMS CLI passthrough

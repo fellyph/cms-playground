@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import adapters from '../website/adapters.js';
+import { versionFlags } from '../website/builder.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -44,7 +45,9 @@ export async function buildSite({ outDir = outputDir } = {}) {
   // Keep the deployed site self-contained without shipping the adapter runtimes.
   await fs.writeFile(path.join(outDir, 'adapters.js'), `export default ${JSON.stringify(adapters, null, 2)};\n`);
 
-  const builtHtml = html.replace(/PHP-WASM CLI v[\d.]+/g, `PHP-WASM CLI v${version}`);
+  const builtHtml = html
+    .replace(/PHP-WASM CLI v[\d.]+/g, `PHP-WASM CLI v${version}`)
+    .replaceAll('--drupal --auto-mount', `${versionFlags('drupal')} --auto-mount`);
   await fs.writeFile(path.join(outDir, 'index.html'), builtHtml, 'utf8');
   await fs.writeFile(path.join(outDir, '.nojekyll'), '', 'utf8');
 
