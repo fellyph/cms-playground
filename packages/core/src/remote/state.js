@@ -23,7 +23,10 @@ export const DEFAULT_CMS_STATE_PATHS = Object.freeze({
   wp: Object.freeze(['wp-content/database', 'wp-content/uploads', 'wp-config.php']),
   joomla: Object.freeze(['data', 'images', 'configuration.php']),
   drupal: Object.freeze(['sites/default/files', 'sites/default/settings.php']),
-  typo3: Object.freeze(['var/sqlite', 'config/system/settings.php', 'config/sites', 'public/fileadmin']),
+  typo3: Object.freeze([
+    'typo3conf/system/settings.php', 'typo3conf/sites', 'typo3conf/PackageStates.php', 'fileadmin',
+    'config/system/settings.php', 'config/sites', 'public/fileadmin', 'var/sqlite',
+  ]),
   kirby: Object.freeze(['content', 'site/accounts', 'site/config']),
 });
 
@@ -105,9 +108,12 @@ export function sha256File(filePath) {
 
 /**
  * Resolves the tracked state paths for a CMS adapter.
- * Prefers `adapter.statePaths` if non-empty, else `DEFAULT_CMS_STATE_PATHS[adapter.name]`, else `[]` (whole site).
+ * Uses site-specific paths if available, then `adapter.statePaths` if non-empty, else `DEFAULT_CMS_STATE_PATHS[adapter.name]`, else `[]` (whole site).
  */
-export function resolveAdapterStatePaths(adapter) {
+export function resolveAdapterStatePaths(adapter, siteDir) {
+  if (siteDir && adapter?.resolveStatePaths) {
+    return adapter.resolveStatePaths(siteDir);
+  }
   if (Array.isArray(adapter?.statePaths) && adapter.statePaths.length > 0) {
     return adapter.statePaths.map((p) => String(p).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')).filter(Boolean);
   }

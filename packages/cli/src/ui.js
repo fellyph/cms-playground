@@ -1,3 +1,5 @@
+import { formatRemoteLocation, parseRemoteMountSpec } from '@cms-playground/core/remote';
+
 const ANSI_PATTERN = /\x1b\[[0-9;]*[a-zA-Z]/g;
 const HTTP_LOG_PATTERN = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)\s+(\d{3})\s+(.+)$/;
 const SPINNER_FRAMES = Object.freeze(['|', '/', '-', '\\']);
@@ -422,8 +424,8 @@ export function renderStartBanner({
   const effectiveRemoteMount = remoteMount ?? instance.remoteMount ?? null;
   if (effectiveRemoteMount) {
     const remoteLabel = typeof effectiveRemoteMount === 'string'
-      ? effectiveRemoteMount
-      : (effectiveRemoteMount.location?.formatted ?? effectiveRemoteMount.uri ?? String(effectiveRemoteMount));
+      ? formatRemoteLocation(parseRemoteMountSpec(effectiveRemoteMount))
+      : effectiveRemoteMount.location.formatted;
     lines.push(`  ${palette.dim('Remote:')}  ${remoteLabel}`);
   }
 

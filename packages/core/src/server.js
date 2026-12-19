@@ -30,6 +30,7 @@ import {
   createRequestQueue,
   loadPhpWasm,
   mountDirectories,
+  moveDirectoryContents,
   packZip,
   randomPassword,
   runPhpCode,
@@ -633,19 +634,32 @@ async function bootSite({
         existsSync(join(remoteWorkDir, 'index.php')) ||
         existsSync(join(remoteWorkDir, 'public', 'index.php'));
 
-      if (!hasCmsCore || reset) {
-        const cacheDir = getCacheDir(adapter.name);
-        bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir, log: statusLog });
+      statusLog(`Pulling remote state from ${remoteSession.location.formatted}...`);
+      remotePullResult = await remoteSession.pull({
+        async beforeApply(manifest) {
+          if (hasCmsCore) return;
+          const cacheDir = getCacheDir(adapter.name);
+          bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir, log: statusLog });
+          if (!bundle?.zipBytes) return;
 
-        if (bundle?.zipBytes) {
           statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
-          await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
-        }
-      }
+          if (!Object.keys(manifest?.files ?? {}).length) {
+            await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
+            return;
+          }
 
-      statusLog(`Pulling remote state from ${remoteSession.getStatus().location.formatted}...`);
-      remotePullResult = await remoteSession.pull();
-      const hasPulledState = remotePullResult?.status !== 'empty';
+          // A restore skips the installer. Put the core in place without seeding
+          // sample content that was removed from the saved site.
+          const extractTo = '/tmp/remote-bundle';
+          await unpackZip(php, bundle.zipBytes, extractTo);
+          await moveDirectoryContents(php, extractTo, DOCUMENT_ROOT, {
+            unwrapSingleDir: true,
+            skipExisting: true,
+            exclude: remoteSession.statePaths,
+          });
+        },
+      });
+      const hasPulledState = Object.keys(remotePullResult.manifest?.files ?? {}).length > 0;
 
       php.chdir(DOCUMENT_ROOT);
 
@@ -661,12 +675,13 @@ async function bootSite({
           documentRoot: DOCUMENT_ROOT,
           url,
           password,
-          site: hasPulledState ? remoteWorkDir : null,
+          site: hasCmsCore || hasPulledState ? remoteWorkDir : null,
+          remote: true,
           bundle,
           log: statusLog,
         })) ?? {};
 
-      remoteSession.setPhp(php, DOCUMENT_ROOT);
+      remoteSession.setPhp(php, DOCUMENT_ROOT, info.remoteStatePaths);
     } else {
       if (absSite && !reset) {
         statusLog(`Mounting local site ${absSite}...`);
@@ -1883,7 +1898,8 @@ export async function syncRemoteSite({
     };
   }
 
-  return await session.sync({ direction, force, dryRun, message });
+  const result = await session.sync({ direction, force, dryRun, message });
+  return { ...result, location: session.location };
 }
 
 /**

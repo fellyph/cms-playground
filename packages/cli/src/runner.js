@@ -1562,7 +1562,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       emitJson(result);
     } else if (!options.quiet) {
       const dirLabel = result?.direction ?? options.direction;
-      const remoteLabel = result?.location?.formatted ?? result?.remote ?? effectiveRemoteMount;
+      const remoteLabel = result.location.formatted;
       const drySuffix = result?.dryRun ?? options.dryRun ? ' (dry run)' : '';
       const summary = `Sync ${dirLabel} completed for ${remoteLabel}${drySuffix}.`;
       console.log(`${ui.palette.green(summary)} ${ui.palette.dim(`(${ui.formatDuration(durationMs)})`)}`);

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
-import { bootPhp } from '@cms-playground/core';
+import { bootPhp, createRemoteSyncSession } from '@cms-playground/core';
 import {
   detectTypo3AutoMount,
   ensureTypo3Password,
@@ -13,6 +14,32 @@ import {
 } from '../src/index.js';
 
 describe('@cms-playground/typo3', () => {
+  it('tracks the active database and file storage in both TYPO3 layouts', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-typo3-state-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const [config, db, files] of [
+      ['typo3conf', 'typo3conf/cms-active.sqlite', 'fileadmin'],
+      ['config', 'var/sqlite/main.sqlite', 'public/fileadmin'],
+    ]) {
+      const siteDir = join(root, config);
+      const session = createRemoteSyncSession({
+        siteDir, adapter: typo3Adapter, remoteMount: `${pathToFileURL(join(root, 'store')).href}#${config}`,
+      });
+      mkdirSync(join(siteDir, config, 'system'), { recursive: true });
+      mkdirSync(dirname(join(siteDir, db)), { recursive: true });
+      mkdirSync(join(siteDir, files), { recursive: true });
+      writeFileSync(join(siteDir, config, 'system/settings.php'),
+        `<?php return ['DB' => ['Connections' => ['Default' => ['path' => '/var/www/html/${db}']]]];`);
+      writeFileSync(join(siteDir, db), 'active');
+      writeFileSync(join(siteDir, dirname(db), 'old.sqlite'), 'obsolete');
+      writeFileSync(join(siteDir, files, 'upload.txt'), 'saved');
+      const { manifest } = await session.push();
+      assert.deepEqual(Object.keys(manifest.files), [
+        db, `${files}/upload.txt`, `${config}/system/settings.php`,
+      ].sort());
+    }
+  });
+
   it('builds TYPO3 download URLs and rejects invalid versions', () => {
     assert.equal(validateTypo3Version(null), '13');
     assert.equal(validateTypo3Version('latest'), '13');

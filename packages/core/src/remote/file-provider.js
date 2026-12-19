@@ -40,8 +40,8 @@ export const fileProvider = {
     }
   },
 
-  async pull({ location, targetDir, force = false, log = () => {} }) {
-    const manifest = await this.readManifest({ location });
+  async pull({ location, targetDir, manifest, paths, force = false, log = () => {} }) {
+    manifest ??= await this.readManifest({ location });
     if (!manifest) {
       return {
         status: 'empty',
@@ -60,7 +60,8 @@ export const fileProvider = {
     let filesSkipped = 0;
     let bytes = 0;
 
-    for (const [relPath, entry] of Object.entries(manifest.files ?? {})) {
+    for (const relPath of paths ?? Object.keys(manifest.files ?? {})) {
+      const entry = manifest.files[relPath];
       const srcPath = resolveSafePath(branchRoot, relPath);
       const dstPath = resolveSafePath(absTargetDir, relPath);
 

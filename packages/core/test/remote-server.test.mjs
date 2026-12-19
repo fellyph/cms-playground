@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import {
   publishStatic,
   startPlayground,
@@ -83,6 +84,42 @@ function createSqliteTestAdapter() {
 }
 
 describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacefast static publish', () => {
+  it('keeps unsynced edits on startup and aborts conflicting pulls before applying other files', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-reopen-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const adapter = createSqliteTestAdapter();
+    const site = join(root, 'site');
+    const writer = join(root, 'writer');
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const options = { adapter, site, remoteMount, quiet: true, listen: false };
+    const sync = (direction) => syncRemoteSite({ adapter, site: writer, remoteMount, direction });
+    const first = await startPlayground(options);
+    try {
+      writeFileSync(join(site, 'data/title'), 'original');
+      writeFileSync(join(site, 'data/draft'), 'draft');
+      await first.triggerSync();
+    } finally {
+      await first.close();
+    }
+    await sync('pull');
+    writeFileSync(join(site, 'data/title'), 'local');
+    rmSync(join(writer, 'data/draft'));
+    await sync('push');
+    const reopened = await startPlayground(options);
+    try {
+      assert.equal(readFileSync(join(site, 'data/title'), 'utf8'), 'local');
+      assert.equal(existsSync(join(site, 'data/draft')), false);
+    } finally {
+      await reopened.close();
+    }
+    writeFileSync(join(writer, 'data/title'), 'remote');
+    writeFileSync(join(writer, 'data/addition'), 'new');
+    await sync('push');
+    await assert.rejects(startPlayground(options), { code: 'remote_conflict' });
+    assert.equal(readFileSync(join(site, 'data/title'), 'utf8'), 'local');
+    assert.equal(existsSync(join(site, 'data/addition')), false);
+  });
+
   it('syncs SQLite state across live PHP-WASM instances via /__sync and syncOnExit', async () => {
     const workRoot = mkdtempSync(join(tmpdir(), 'cms-pg-remote-e2e-'));
     const bucketDir = join(workRoot, 'remote-bucket');

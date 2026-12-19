@@ -11,20 +11,6 @@ const BUILTIN_SCHEME_ALIASES = Object.freeze({
   file: 'file',
 });
 
-const SECRET_QUERY_KEYS = new Set([
-  'token',
-  'api_key',
-  'apikey',
-  'api-key',
-  'claim_token',
-  'claim-token',
-  'secret',
-  'password',
-  'auth',
-  'access_token',
-  'access-token',
-]);
-
 const SPACEFAST_HOST_RE = /^([a-z0-9][a-z0-9-]*)\.spacefast\.app$/i;
 const VALID_BRANCH_RE = /^[a-zA-Z0-9._/-]+$/;
 
@@ -51,7 +37,7 @@ function normalizeBranch(rawBranch, defaultBranch = 'main') {
     candidate.includes('//') ||
     !VALID_BRANCH_RE.test(candidate)
   ) {
-    throw invalidRemoteMount(`Invalid remote branch name "${candidate}".`, [
+    throw invalidRemoteMount('Invalid remote branch name.', [
       'Use alphanumeric characters, dots, underscores, hyphens, or slashes (without "..").',
     ]);
   }
@@ -69,7 +55,7 @@ function normalizePrefix(rawPrefix) {
   const segments = stripped.split('/');
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..' || seg.includes('\\') || seg.includes('\0')) {
-      throw invalidRemoteMount(`Invalid remote prefix "${rawPrefix}".`, [
+      throw invalidRemoteMount('Invalid remote prefix.', [
         'Prefixes must be clean relative paths without "." or ".." segments.',
       ]);
     }
@@ -134,7 +120,7 @@ function parseFileUri(raw, defaultBranch) {
   try {
     url = new URL(raw);
   } catch {
-    throw invalidRemoteMount(`Malformed file:// remote URI "${raw}".`, [
+    throw invalidRemoteMount('Malformed file:// remote URI.', [
       'Use file:///absolute/path[#branch] or file://./relative/path[#branch].',
     ]);
   }
@@ -147,7 +133,7 @@ function parseFileUri(raw, defaultBranch) {
     // Support relative forms such as file://./tmp/remote or file://relative/path
     const combined = `${decodeURIComponent(url.hostname)}${decodeURIComponent(url.pathname)}`;
     if (!combined || combined === '/') {
-      throw invalidRemoteMount(`Missing path in file:// remote URI "${raw}".`);
+      throw invalidRemoteMount('Missing path in file:// remote URI.');
     }
     target = resolve(combined);
   } else {
@@ -158,10 +144,10 @@ function parseFileUri(raw, defaultBranch) {
     try {
       fsPath = fileURLToPath(cleanUrl);
     } catch {
-      throw invalidRemoteMount(`Invalid file:// remote path in "${raw}".`);
+      throw invalidRemoteMount('Invalid file:// remote path.');
     }
     if (!fsPath || fsPath === '/') {
-      throw invalidRemoteMount(`Missing path in file:// remote URI "${raw}".`);
+      throw invalidRemoteMount('Missing path in file:// remote URI.');
     }
     target = resolve(fsPath);
   }
@@ -206,7 +192,7 @@ export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = 
   const trimmed = raw.trim();
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(trimmed);
   if (!schemeMatch) {
-    throw invalidRemoteMount(`Invalid remote mount URI "${trimmed}": missing scheme.`, [
+    throw invalidRemoteMount('Remote mount URI is missing its scheme.', [
       'Use spacefast://<space>[/<prefix>][#<branch>], sf://<space>, https://<slug>.spacefast.app, or file://<path>.',
     ]);
   }
@@ -222,12 +208,12 @@ export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = 
     try {
       url = new URL(trimmed);
     } catch {
-      throw invalidRemoteMount(`Malformed URL "${trimmed}".`);
+      throw invalidRemoteMount('Malformed remote URL.');
     }
 
     const matched = matchHttpUrl(url, effectiveProviders);
     if (!matched || !matched.target) {
-      throw invalidRemoteMount(`Unsupported remote URL "${trimmed}".`, [
+      throw invalidRemoteMount('Unsupported remote URL.', [
         'Supported URLs include https://<slug>.spacefast.app[/<prefix>][#<branch>].',
       ]);
     }
@@ -275,8 +261,8 @@ export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = 
   ).trim();
   const rawPrefix = slashIdx === -1 ? '' : decodeURIComponent(authorityAndPath.slice(slashIdx + 1));
 
-  if (!target || target === '.' || target === '..' || target.includes('\0')) {
-    throw invalidRemoteMount(`Missing or invalid target in remote URI "${trimmed}".`, [
+  if (!target || target === '.' || target === '..' || target.includes('@') || target.includes('\0')) {
+    throw invalidRemoteMount('Missing or invalid target in remote URI.', [
       `Expected ${scheme}://<target>[/<prefix>][#<branch>].`,
     ]);
   }
@@ -296,10 +282,7 @@ export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = 
 }
 
 /**
- * Formats a RemoteLocation back into a canonical URI string, stripping any secret query parameters.
- *
- * @param {{ provider: string, target: string, prefix?: string, branch?: string, params?: Record<string, string> }} location
- * @returns {string}
+ * Formats only public location fields. Provider query options stay private.
  */
 export function formatRemoteLocation(location) {
   const provider = String(location.provider);
@@ -307,28 +290,11 @@ export function formatRemoteLocation(location) {
   const prefix = location.prefix ? normalizePrefix(location.prefix) : '';
   const branch = location.branch ? String(location.branch) : 'main';
 
-  const safeParams = new URLSearchParams();
-  if (location.params && typeof location.params === 'object') {
-    for (const key of Object.keys(location.params).sort()) {
-      if (SECRET_QUERY_KEYS.has(key.toLowerCase())) {
-        continue;
-      }
-      const value = location.params[key];
-      if (value !== undefined && value !== null && value !== '') {
-        safeParams.set(key, String(value));
-      }
-    }
-  }
-
   if (provider === 'file') {
-    if (prefix) {
-      safeParams.set('prefix', prefix);
-    }
-    const query = safeParams.toString();
-    return `file://${target}${query ? `?${query}` : ''}#${branch}`;
+    const query = prefix ? '?' + new URLSearchParams({ prefix }) : '';
+    return `file://${target}${query}#${branch}`;
   }
 
-  const query = safeParams.toString();
   const pathPart = prefix ? `/${prefix}` : '';
-  return `${provider}://${target}${pathPart}${query ? `?${query}` : ''}#${branch}`;
+  return `${provider}://${target}${pathPart}#${branch}`;
 }

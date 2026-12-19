@@ -1,6 +1,7 @@
 // Stateful remote CMS state sync session (pull, push, conflict detection, and local sync metadata).
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { EXIT_CODES, PlaygroundError } from '../errors.js';
 import { resolveRemoteProvider } from './registry.js';
@@ -10,9 +11,44 @@ import {
   buildStateManifest,
   checkpointSqliteDatabases,
   computeStateDiff,
+  copyStateFiles,
+  removeDeletedStateFiles,
   resolveAdapterStatePaths,
+  resolveSafePath,
+  sha256File,
   writeFileAtomic,
 } from './state.js';
+
+function pullConflict(message) {
+  return new PlaygroundError(message, {
+    code: 'remote_conflict',
+    exitCode: EXIT_CODES.CONFLICT,
+    suggestions: ['Save your local edits before using --force to accept the remote version.'],
+  });
+}
+
+function planPull(base, local, remote, force) {
+  const merged = { ...local.files };
+  const conflicts = [];
+  const paths = new Set([...Object.keys(base?.files ?? {}), ...Object.keys(remote.files)]);
+  for (const path of paths) {
+    const original = base?.files?.[path]?.sha256;
+    const here = local.files[path]?.sha256;
+    const incoming = remote.files[path]?.sha256;
+    if (here === incoming || (!force && incoming === original)) continue;
+    if (!force && here !== original) {
+      conflicts.push(path);
+    } else if (incoming === undefined) {
+      delete merged[path];
+    } else {
+      merged[path] = remote.files[path];
+    }
+  }
+  if (conflicts.length) {
+    throw pullConflict(`Conflicting changes to ${conflicts.join(', ')}.`);
+  }
+  return computeStateDiff(local, { files: merged });
+}
 
 function remoteKey(location) {
   return `${location.provider}://${location.target}/${location.prefix || ''}#${location.branch}`;
@@ -101,7 +137,14 @@ export function createRemoteSyncSession({
       }
     : parsedLocation;
 
-  const statePaths = resolveAdapterStatePaths(adapter);
+  const publicLocation = Object.freeze({
+    provider: provider.name,
+    target: location.target,
+    prefix: location.prefix,
+    branch: location.branch,
+    formatted: formatRemoteLocation(location),
+  });
+  const getStatePaths = () => state.runtimePaths ?? resolveAdapterStatePaths(adapter, resolvedSiteDir);
   const persisted = readLocalSyncMeta(resolvedSiteDir, location);
 
   const state = {
@@ -123,7 +166,8 @@ export function createRemoteSyncSession({
     }
   }
 
-  function setPhp(nextPhp, nextDocumentRoot = state.documentRoot) {
+  function setPhp(nextPhp, nextDocumentRoot = state.documentRoot, runtimePaths = null) {
+    state.runtimePaths = runtimePaths;
     state.php = nextPhp ?? null;
     state.documentRoot = nextDocumentRoot ?? null;
   }
@@ -131,7 +175,7 @@ export function createRemoteSyncSession({
   function getDiff() {
     const currentManifest = buildStateManifest({
       rootDir: resolvedSiteDir,
-      statePaths,
+      statePaths: getStatePaths(),
       cms: adapter?.name ?? null,
       branch: location.branch,
       parentRevision: state.lastManifest?.revision ?? null,
@@ -149,11 +193,8 @@ export function createRemoteSyncSession({
       status: state.status,
       provider: provider.name,
       branch: location.branch,
-      location: {
-        ...location,
-        formatted: formatRemoteLocation(location),
-      },
-      statePaths: [...statePaths],
+      location: publicLocation,
+      statePaths: [...getStatePaths()],
       lastRevision: state.lastManifest?.revision ?? null,
       lastPulledAt: state.lastPulledAt,
       lastPushedAt: state.lastPushedAt,
@@ -161,58 +202,83 @@ export function createRemoteSyncSession({
     };
   }
 
-  async function pull({ force = false, dryRun = false } = {}) {
+  async function pull({ force = false, dryRun = false, beforeApply } = {}) {
     assertIdle();
     state.status = 'pulling';
     state.lastError = null;
 
     try {
-      if (dryRun) {
-        const remoteManifest = await provider.readManifest({
-          location,
-          options: providerOptions,
-          log,
-        });
-        const localManifest = buildStateManifest({
-          rootDir: resolvedSiteDir,
-          statePaths,
-          cms: adapter?.name ?? null,
-          branch: location.branch,
-          parentRevision: state.lastManifest?.revision ?? null,
-        });
-        const diff = remoteManifest ? computeStateDiff(localManifest, remoteManifest) : null;
+      const manifest = await provider.readManifest({ location, options: providerOptions, log });
+      if (!manifest) {
+        if (!dryRun) await beforeApply?.(null);
         state.status = 'idle';
-        return {
-          status: remoteManifest ? 'dry-run' : 'empty',
-          dryRun: true,
-          manifest: remoteManifest,
-          diff,
-          filesPulled: diff ? diff.added.length + diff.modified.length : 0,
-          filesSkipped: diff ? diff.unchanged.length : 0,
-          bytes: 0,
-        };
+        return { status: 'empty', manifest: null, filesPulled: 0, filesSkipped: 0, bytes: 0, dryRun };
+      }
+      if (!manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) {
+        throw new PlaygroundError('Remote manifest is missing its file list.', {
+          code: 'invalid_remote_manifest', exitCode: EXIT_CODES.VALIDATION,
+        });
       }
 
-      mkdirSync(resolvedSiteDir, { recursive: true });
-      const result = await provider.pull({
-        location,
-        targetDir: resolvedSiteDir,
-        statePaths,
-        force: Boolean(force),
-        options: providerOptions,
-        log,
-      });
-
-      if (result?.manifest) {
-        state.lastManifest = result.manifest;
-        state.lastPulledAt = new Date().toISOString();
-        writeLocalSyncMeta(resolvedSiteDir, location, state);
+      const statePaths = getStatePaths();
+      const local = buildStateManifest({ rootDir: resolvedSiteDir, statePaths });
+      const diff = planPull(state.lastManifest, local, manifest, force);
+      const downloads = [...diff.added, ...diff.modified];
+      const result = {
+        manifest,
+        diff,
+        filesPulled: downloads.length,
+        filesDeleted: diff.deleted.length,
+        filesSkipped: Object.keys(manifest.files).length - downloads.length,
+        bytes: 0,
+      };
+      if (dryRun) {
+        state.status = 'idle';
+        return { ...result, status: 'dry-run', dryRun: true };
       }
 
+      // Stage downloads so a partial fetch or a changing remote cannot overwrite local edits.
+      const stage = downloads.length ? mkdtempSync(join(tmpdir(), 'cms-pg-pull-')) : null;
+      try {
+        if (stage) {
+          await provider.pull({
+            location,
+            targetDir: stage,
+            manifest,
+            paths: downloads,
+            statePaths,
+            force,
+            options: providerOptions,
+            log,
+          });
+          for (const path of downloads) {
+            if (sha256File(resolveSafePath(stage, path)) !== manifest.files[path].sha256) {
+              throw pullConflict(`Remote file changed during pull: ${path}`);
+            }
+          }
+        }
+        // Downloads may take time. Recheck all affected files before the first write.
+        if (!force) {
+          for (const path of [...downloads, ...diff.deleted]) {
+            const current = sha256File(resolveSafePath(resolvedSiteDir, path));
+            if (current !== (local.files[path]?.sha256 ?? null)) {
+              throw pullConflict(`Local file changed during pull: ${path}`);
+            }
+          }
+        }
+        await beforeApply?.(manifest);
+        if (stage) result.bytes = copyStateFiles(stage, resolvedSiteDir, downloads).bytes;
+        removeDeletedStateFiles(resolvedSiteDir, diff.deleted);
+      } finally {
+        if (stage) rmSync(stage, { recursive: true, force: true });
+      }
+      state.lastManifest = manifest;
+      state.lastPulledAt = new Date().toISOString();
+      writeLocalSyncMeta(resolvedSiteDir, location, state);
       state.status = 'idle';
-      return result;
+      return { ...result, status: 'pulled' };
     } catch (error) {
-      state.status = 'error';
+      state.status = error?.code === 'remote_conflict' ? 'conflict' : 'error';
       state.lastError = error?.message ?? String(error);
       throw error;
     }
@@ -224,6 +290,7 @@ export function createRemoteSyncSession({
     state.lastError = null;
 
     try {
+      const statePaths = getStatePaths();
       if (state.php) {
         await checkpointSqliteDatabases(state.php, state.documentRoot, statePaths);
       }
@@ -338,9 +405,9 @@ export function createRemoteSyncSession({
   }
 
   return {
-    location,
+    location: publicLocation,
     provider,
-    statePaths,
+    get statePaths() { return [...getStatePaths()]; },
     setPhp,
     getDiff,
     getStatus,

@@ -189,10 +189,11 @@ describe('@cms-playground/cli UI banners, list, cache, and error renderers', () 
     const remoteUriBanner = renderStartBanner({
       adapter,
       instance,
-      remoteMount: 'spacefast://acme/raw-uri',
+      remoteMount: 'spacefast://acme/raw-uri?claimToken=marker',
       syncUrl: 'http://127.0.0.1:8790/__sync',
       color: true,
     });
+    assert.doesNotMatch(remoteUriBanner, /marker/);
     assert.ok(stripAnsi(remoteUriBanner).includes('  Remote:  spacefast://acme/raw-uri'));
     assert.ok(stripAnsi(remoteUriBanner).includes('  Sync URL: http://127.0.0.1:8790/__sync'));
   });

@@ -2,12 +2,19 @@
 // Downloads and caches the official Kirby Starterkit zip.
 
 import assert from 'node:assert/strict';
+import { checkRemoteRestore } from './remote-restore.mjs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir, getFreePort, startCliServer } from './helpers.mjs';
 
 describe('Kirby live E2E', () => {
+  it('restores saved content on a new port from a remote mount', async () => {
+    await checkRemoteRestore('kirby', {
+      step: 'setSiteTitle', title: 'Saved headline',
+    });
+  });
+
   it('boots real Kirby Starterkit, serves frontend and /panel, and exits cleanly', async () => {
     const port = await getFreePort();
     const server = await startCliServer(['--kirby', `--port=${port}`], {

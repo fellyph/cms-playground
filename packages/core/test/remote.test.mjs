@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_CMS_STATE_PATHS,
   EXIT_CODES,
@@ -69,14 +70,56 @@ describe('@cms-playground/core remote mount spec', () => {
     assert.equal(fileLoc.branch, 'dev');
   });
 
-  it('formats canonical remote URIs and strips secret query params', () => {
+  it('formats only the public target, prefix and branch', () => {
     const loc = parseRemoteMountSpec(
       'sf://my-blog/state?team=acme&token=super-secret&claim_token=abc&access=private#main'
     );
     const formatted = formatRemoteLocation(loc);
-    assert.equal(formatted, 'spacefast://my-blog/state?access=private&team=acme#main');
-    assert.ok(!formatted.includes('super-secret'));
-    assert.ok(!formatted.includes('claim_token'));
+    assert.equal(formatted, 'spacefast://my-blog/state#main');
+  });
+
+  it('keeps provider options private in status, metadata, logs and errors', async (t) => {
+    const root = makeTmpDir();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const query = 'token=marker-a&claimToken=marker-b&claim-token=marker-c&custom=marker-d';
+    const log = [];
+    const store = pathToFileURL(join(root, 'store')).href;
+    const siteDir = join(root, 'site');
+    const session = createRemoteSyncSession({
+      siteDir,
+      remoteMount: `${store}?prefix=blog&${query}#dev`,
+      log: (msg) => log.push(msg),
+    });
+    await session.push();
+    assert.equal(session.getStatus().location.formatted, `file://${join(root, 'store')}?prefix=blog#dev`);
+    assert.doesNotMatch(JSON.stringify([session, session.getStatus(), log,
+      readFileSync(join(siteDir, REMOTE_META_FILENAME), 'utf8')]), /marker-/);
+
+    for (const uri of ['sf://', 'file:///', 'https://example.org/', 'bad-uri']) {
+      assert.throws(() => parseRemoteMountSpec(`${uri}?${query}`),
+        (error) => error.code === 'invalid_remote_mount' && !error.message.includes('marker-'));
+    }
+    for (const claim of ['claimToken', 'claim-token']) {
+      let args;
+      const failing = createRemoteSyncSession({
+        siteDir,
+        remoteMount: `sf://example/site?${claim}=marker-claim#dev`,
+        providerOptions: {
+          token: 'marker-token',
+          execFile: async (_, argv) => {
+            args = argv;
+            throw new Error(`Command failed: sf ${argv.join(' ')}`);
+          },
+        },
+      });
+      await assert.rejects(failing.pull(), (error) => {
+        assert.doesNotMatch(error.message, /marker-/);
+        assert.equal(error.code, 'spacefast_error');
+        return true;
+      });
+      assert.ok(args.includes('marker-claim') && args.includes('marker-token'));
+      assert.doesNotMatch(JSON.stringify(failing.getStatus()), /marker-/);
+    }
   });
 
   it('rejects invalid URIs, traversal paths, and unknown schemes with PlaygroundError', () => {
@@ -255,6 +298,60 @@ describe('@cms-playground/core remote state scanning & manifests', () => {
 });
 
 describe('@cms-playground/core file:// remote sync round-trip', () => {
+  it('merges independent changes and detects edit/delete conflicts before touching the site', async (t) => {
+    const root = makeTmpDir();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const session = (name) => createRemoteSyncSession({
+      siteDir: join(root, name), remoteMount, adapter: { name: 'kirby' },
+    });
+    const path = (name, file) => join(root, name, 'content', file);
+    const a = session('a');
+    const b = session('b');
+    mkdirSync(join(root, 'a', 'content'), { recursive: true });
+    for (const file of ['site', 'draft', 'note', 'page']) writeFileSync(path('a', file), 'original');
+    await a.push();
+    await b.pull();
+    writeFileSync(path('b', 'site'), 'local title');
+    writeFileSync(path('b', 'new'), 'unpublished');
+    rmSync(path('b', 'note'));
+    rmSync(path('a', 'draft'));
+    writeFileSync(path('a', 'page'), 'remote page');
+    await a.push();
+
+    const preview = await b.pull({ dryRun: true });
+    assert.deepEqual(preview.diff.deleted, ['content/draft']);
+    assert.deepEqual(preview.diff.modified, ['content/page']);
+    assert.deepEqual(preview.diff.added, []);
+    assert.equal((await b.pull()).filesDeleted, 1);
+    assert.equal(readFileSync(path('b', 'site'), 'utf8'), 'local title');
+    assert.equal(readFileSync(path('b', 'page'), 'utf8'), 'remote page');
+    assert.equal(readFileSync(path('b', 'new'), 'utf8'), 'unpublished');
+    assert.equal(existsSync(path('b', 'draft')), false);
+    assert.equal(existsSync(path('b', 'note')), false);
+    await b.push();
+    await session('c').pull();
+    assert.equal(existsSync(path('c', 'draft')), false);
+    assert.equal(readFileSync(path('c', 'site'), 'utf8'), 'local title');
+
+    await a.pull();
+    writeFileSync(path('a', 'aaa'), 'remote addition');
+    writeFileSync(path('a', 'site'), 'remote title');
+    rmSync(path('a', 'page'));
+    await a.push();
+    writeFileSync(path('b', 'page'), 'unpublished edit');
+    writeFileSync(path('b', 'site'), 'another edit');
+    const revision = b.getStatus().lastRevision;
+    await assert.rejects(b.pull(), { code: 'remote_conflict', exitCode: EXIT_CODES.CONFLICT });
+    assert.equal(b.getStatus().status, 'conflict');
+    assert.equal(b.getStatus().lastRevision, revision);
+    assert.equal(existsSync(path('b', 'aaa')), false);
+    assert.equal(readFileSync(path('b', 'site'), 'utf8'), 'another edit');
+    assert.equal(readFileSync(path('b', 'page'), 'utf8'), 'unpublished edit');
+    await b.pull({ force: true });
+    assert.equal(readFileSync(path('b', 'site'), 'utf8'), 'remote title');
+  });
+
   it('supports empty pull, push, fresh pull, conflict detection, --force override, and idempotent no-op push', async () => {
     const remoteDir = makeTmpDir('cms-pg-file-remote-');
     const siteA = makeTmpDir('cms-pg-site-a-');
@@ -448,15 +545,25 @@ describe('@cms-playground/core spacefast:// provider with mocked sf CLI', () => 
       // Verify temp stage dir was cleaned up
       assert.equal(existsSync(publishCall.args[1]), false);
 
-      // 3. Incremental pull skips unchanged files and downloads only missing ones
-      rmSync(join(siteDir, 'wp-config.php'));
+      // Only a remote change should be downloaded. Keep the unpushed database edit.
+      const writerDir = join(siteDir, 'writer');
+      const writer = createRemoteSyncSession({
+        remoteMount: 'spacefast://my-cms/wp-state#main',
+        adapter: { name: 'wp' },
+        siteDir: writerDir,
+        providerOptions: { execFile: mockExecFile },
+      });
+      await writer.pull();
+      writeFileSync(join(writerDir, 'wp-config.php'), '<?php // updated');
+      await writer.push();
+      writeFileSync(join(siteDir, 'wp-content/database/.ht.sqlite'), 'local change');
       const beforeFetchCount = calls.length;
       const pullRes = await session.pull();
       assert.equal(pullRes.status, 'pulled');
       assert.equal(pullRes.filesPulled, 1);
       assert.equal(pullRes.filesSkipped, 1);
-      assert.equal(readFileSync(join(siteDir, 'wp-config.php'), 'utf8'), '<?php // wp');
-      // Only 2 fetch calls: manifest + wp-config.php (skipped .ht.sqlite)
+      assert.equal(readFileSync(join(siteDir, 'wp-config.php'), 'utf8'), '<?php // updated');
+      assert.equal(readFileSync(join(siteDir, 'wp-content/database/.ht.sqlite'), 'utf8'), 'local change');
       assert.equal(calls.length - beforeFetchCount, 2);
     } finally {
       rmSync(siteDir, { recursive: true, force: true });

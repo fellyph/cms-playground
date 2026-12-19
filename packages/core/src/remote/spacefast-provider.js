@@ -139,7 +139,6 @@ export async function runSfCommand(args, options = {}) {
             'Install the Spacefast CLI (`sf`) and ensure it is available on PATH.',
             'Authenticate with `sf login` or set SPACEFAST_API_KEY.',
           ],
-          cause: error,
         }
       );
     }
@@ -148,7 +147,7 @@ export async function runSfCommand(args, options = {}) {
 
     if (isAuthError(details)) {
       throw new PlaygroundError(
-        `Spacefast authentication required: ${details.message}`,
+        'Spacefast authentication required.',
         {
           code: 'auth_required',
           exitCode: EXIT_CODES.VALIDATION,
@@ -156,26 +155,23 @@ export async function runSfCommand(args, options = {}) {
           suggestions: [
             'Run `sf login`, pass `--token`, or set `SPACEFAST_API_KEY`.',
           ],
-          cause: error,
         }
       );
     }
 
     if (isNotFoundError(details)) {
-      const notFound = new PlaygroundError(details.message, {
+      const notFound = new PlaygroundError('Spacefast object not found.', {
         code: 'remote_not_found',
         exitCode: EXIT_CODES.NOT_FOUND,
-        cause: error,
       });
       notFound.isNotFound = true;
       throw notFound;
     }
 
-    throw new PlaygroundError(`Spacefast CLI failed: ${details.message}`, {
+    throw new PlaygroundError(`Spacefast ${args[0]} failed.`, {
       code: 'spacefast_error',
       exitCode: EXIT_CODES.NETWORK,
       retryable: true,
-      cause: error,
     });
   }
 }
@@ -266,11 +262,10 @@ export const spacefastProvider = {
 
       try {
         return JSON.parse(readFileSync(outFile, 'utf8'));
-      } catch (error) {
+      } catch {
         throw new PlaygroundError(`Corrupt remote state manifest in Spacefast space "${location.target}".`, {
           code: 'invalid_remote_manifest',
           exitCode: EXIT_CODES.VALIDATION,
-          cause: error,
         });
       }
     } catch (error) {
@@ -283,8 +278,8 @@ export const spacefastProvider = {
     }
   },
 
-  async pull({ location, targetDir, force = false, options = {}, log = () => {} }) {
-    const manifest = await this.readManifest({ location, options, log });
+  async pull({ location, targetDir, manifest, paths, force = false, options = {}, log = () => {} }) {
+    manifest ??= await this.readManifest({ location, options, log });
     if (!manifest) {
       return {
         status: 'empty',
@@ -302,7 +297,8 @@ export const spacefastProvider = {
     let bytes = 0;
 
     try {
-      for (const [relPath, entry] of Object.entries(manifest.files ?? {})) {
+      for (const relPath of paths ?? Object.keys(manifest.files ?? {})) {
+        const entry = manifest.files[relPath];
         const dstPath = resolveSafePath(absTargetDir, relPath);
 
         if (!force && entry?.sha256 && sha256File(dstPath) === entry.sha256) {
