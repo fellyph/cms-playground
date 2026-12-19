@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -227,6 +227,47 @@ describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacef
       await pg3?.close();
       rmSync(workRoot, { recursive: true, force: true });
     }
+  });
+
+  it('previews changed and unchanged transfers without touching the site or file store', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-preview-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const writer = join(root, 'writer');
+    const reader = join(root, 'reader');
+    const sync = (site, direction, dryRun) => syncRemoteSite({
+      site, direction, dryRun, remoteMount, adapter: { name: 'kirby' },
+    });
+
+    function snapshot() {
+      return ['', ...readdirSync(root, { recursive: true }).sort()].map((name) => {
+        const path = join(root, name);
+        const stat = statSync(path, { bigint: true });
+        return [name, stat.ino, stat.mtimeNs, stat.isFile() ? readFileSync(path) : null];
+      });
+    }
+
+    async function previewThenApply(site, direction, changed) {
+      const before = snapshot();
+      const plan = await sync(site, direction, true);
+      assert.deepEqual(snapshot(), before, `${direction} preview changed files`);
+      assert.equal(plan.dryRun, true);
+      assert.equal(plan.diff.hasChanges, changed);
+      const applied = await sync(site, direction, false);
+      assert.deepEqual(applied.diff, plan.diff);
+    }
+
+    mkdirSync(join(writer, 'content'), { recursive: true });
+    writeFileSync(join(writer, 'content/site.txt'), 'original');
+    await previewThenApply(writer, 'push', true);
+    await previewThenApply(reader, 'pull', true);
+    await previewThenApply(writer, 'push', false);
+    await previewThenApply(reader, 'pull', false);
+
+    writeFileSync(join(writer, 'content/site.txt'), 'updated');
+    await previewThenApply(writer, 'push', true);
+    await previewThenApply(reader, 'pull', true);
+    assert.equal(readFileSync(join(reader, 'content/site.txt'), 'utf8'), 'updated');
   });
 
   it('supports standalone syncRemoteSite (pull, status, push) and validates required options', async () => {

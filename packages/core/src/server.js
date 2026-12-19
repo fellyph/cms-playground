@@ -1870,7 +1870,7 @@ export async function syncRemoteSite({
   }
 
   if (direction === 'pull') {
-    mkdirSync(siteDir, { recursive: true });
+    if (!dryRun) mkdirSync(siteDir, { recursive: true });
   } else if (!existsSync(siteDir)) {
     throw new PlaygroundError(`Site directory does not exist: ${siteDir}`, {
       code: 'site_not_found',

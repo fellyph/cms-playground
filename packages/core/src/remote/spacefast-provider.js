@@ -1,7 +1,8 @@
 // Built-in Spacefast remote state provider (spacefast://, sf://, https://<slug>.spacefast.app).
 
 import { execFile as nodeExecFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -238,9 +239,10 @@ export const spacefastProvider = {
   },
 
   async readManifest({ location, options = {} }) {
-    const tmpDir = mkdtempSync(join(tmpdir(), 'cms-pg-sf-manifest-'));
-    const outFile = join(tmpDir, STATE_MANIFEST_FILENAME);
     const remotePath = remoteObjectPath(location, STATE_MANIFEST_FILENAME);
+    // sf fetch requires a file for the response body, even for a preview.
+    const outFile = join(tmpdir(), `cms-pg-sf-manifest-${randomUUID()}.json`);
+    writeFileSync(outFile, '', { flag: 'wx', mode: 0o600 });
 
     try {
       const args = [
@@ -256,10 +258,6 @@ export const spacefastProvider = {
 
       await runSfCommand(args, options);
 
-      if (!existsSync(outFile)) {
-        return null;
-      }
-
       try {
         return JSON.parse(readFileSync(outFile, 'utf8'));
       } catch {
@@ -274,7 +272,7 @@ export const spacefastProvider = {
       }
       throw error;
     } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
+      rmSync(outFile, { force: true });
     }
   },
 

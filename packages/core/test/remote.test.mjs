@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
@@ -299,6 +299,32 @@ describe('@cms-playground/core remote state scanning & manifests', () => {
 });
 
 describe('@cms-playground/core file:// remote sync round-trip', () => {
+  it('only checkpoints SQLite and records a revision on a real push', async (t) => {
+    const root = makeTmpDir();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const siteDir = join(root, 'site');
+    mkdirSync(siteDir);
+    writeFileSync(join(siteDir, 'site.sqlite'), 'data');
+    const php = { run: t.mock.fn(async () => ({ text: '{}' })) };
+    const session = createRemoteSyncSession({
+      siteDir, php, remoteMount: pathToFileURL(join(root, 'store')).href,
+    });
+
+    const initial = session.getStatus();
+    const preview = await session.push({ dryRun: true });
+    assert.equal(preview.filesPushed, 1);
+    assert.equal(php.run.mock.callCount(), 0);
+    assert.deepEqual(session.getStatus(), initial);
+
+    const pushed = await session.push();
+    assert.equal(php.run.mock.callCount(), 1);
+    assert.equal(session.getStatus().lastRevision, pushed.manifest.revision);
+    const unchanged = await session.push({ dryRun: true });
+    assert.equal(unchanged.dryRun, true);
+    assert.equal(unchanged.filesPushed, 0);
+    assert.equal(php.run.mock.callCount(), 1);
+  });
+
   it('merges independent changes and detects edit/delete conflicts before touching the site', async (t) => {
     const root = makeTmpDir();
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -440,6 +466,35 @@ describe('@cms-playground/core file:// remote sync round-trip', () => {
 });
 
 describe('@cms-playground/core spacefast:// provider with mocked sf CLI', () => {
+  it('only fetches the manifest during previews and cleans up the CLI output file', async (t) => {
+    const root = makeTmpDir();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const outputs = [];
+    const session = createRemoteSyncSession({
+      siteDir: join(root, 'preview'),
+      remoteMount: 'sf://my-cms#main',
+      providerOptions: {
+        async execFile(bin, args) {
+          assert.equal(bin, 'sf');
+          assert.deepEqual(args.slice(0, 2), ['fetch', STATE_MANIFEST_FILENAME]);
+          const output = args[args.indexOf('--output') + 1];
+          outputs.push(output);
+          writeFileSync(output, JSON.stringify({ files: { 'page.txt': { sha256: 'abc', size: 3 } } }));
+          return { stdout: '{}' };
+        },
+      },
+    });
+
+    assert.equal((await session.pull({ dryRun: true })).filesPulled, 1);
+    assert.equal((await session.push({ dryRun: true, force: true })).filesDeleted, 1);
+    assert.equal(outputs.length, 2);
+    for (const output of outputs) {
+      assert.equal(dirname(output), resolve(tmpdir()));
+      assert.equal(existsSync(output), false);
+    }
+    assert.equal(existsSync(join(root, 'preview')), false);
+  });
+
   it('handles empty space (404), push staging & receipt parsing, and incremental pull', async () => {
     const siteDir = makeTmpDir('cms-pg-sf-site-');
     const calls = [];

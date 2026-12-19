@@ -291,7 +291,7 @@ export function createRemoteSyncSession({
 
     try {
       const statePaths = getStatePaths();
-      if (state.php) {
+      if (!dryRun && state.php) {
         await checkpointSqliteDatabases(state.php, state.documentRoot, statePaths);
       }
 
@@ -328,6 +328,19 @@ export function createRemoteSyncSession({
       });
 
       const diff = computeStateDiff(remoteManifest ?? state.lastManifest, nextManifest);
+      if (dryRun) {
+        state.status = 'idle';
+        return {
+          status: 'dry-run',
+          dryRun: true,
+          manifest: !diff.hasChanges && remoteManifest ? remoteManifest : nextManifest,
+          diff,
+          filesPushed: diff.added.length + diff.modified.length,
+          filesDeleted: diff.deleted.length,
+          bytes: 0,
+        };
+      }
+
       if (!diff.hasChanges && remoteManifest) {
         state.lastManifest = remoteManifest;
         writeLocalSyncMeta(resolvedSiteDir, location, state);
@@ -338,19 +351,6 @@ export function createRemoteSyncSession({
           diff,
           filesPushed: 0,
           filesDeleted: 0,
-          bytes: 0,
-        };
-      }
-
-      if (dryRun) {
-        state.status = 'idle';
-        return {
-          status: 'dry-run',
-          dryRun: true,
-          manifest: nextManifest,
-          diff,
-          filesPushed: diff.added.length + diff.modified.length,
-          filesDeleted: diff.deleted.length,
           bytes: 0,
         };
       }
