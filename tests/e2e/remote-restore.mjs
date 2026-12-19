@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -35,7 +35,14 @@ export async function checkRemoteRestore(cms, step) {
       assert.ok(files.some((file) => /^typo3conf\/cms-.+\.sqlite$/.test(file)), files.join(', '));
     }
 
-    restored = await startPlayground({ ...options, site: join(dir, 'restored') });
+    const destination = join(dir, 'restored');
+    assert.equal(existsSync(destination), false);
+    restored = await startPlayground({ ...options, site: destination });
+    assert.equal(restored.remoteMount.lastRevision, push.manifest.revision);
+    assert.ok(
+      existsSync(join(destination, 'index.php')) || existsSync(join(destination, 'public/index.php')),
+      `${cms} restore is missing its PHP entry point`
+    );
     assert.notEqual(restored.port, original.port);
     const page = await fetch(restored.url, { redirect: 'manual' });
     assert.equal(page.status, 200, page.headers.get('location') ?? undefined);

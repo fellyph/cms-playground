@@ -19,6 +19,7 @@
     "test:website": "node --test tests/website.test.mjs",
     "test:e2e": "node --test --test-timeout=240000 tests/e2e/*.e2e.test.mjs",
     "test:e2e:cli": "node --test tests/e2e/cli.e2e.test.mjs",
+    "test:e2e:publish-static": "node --test --test-timeout=240000 tests/e2e/publish-static.e2e.test.mjs",
     "test:e2e:joomla": "node --test --test-timeout=240000 tests/e2e/joomla.e2e.test.mjs",
     "test:e2e:wp": "node --test --test-timeout=240000 tests/e2e/wordpress.e2e.test.mjs",
     "start:joomla": "node packages/cli/bin/cms-playground.mjs start --joomla",
