@@ -17,6 +17,7 @@ import {
 
 const execFileAsync = promisify(nodeExecFile);
 const SPACEFAST_HOST_RE = /^([a-z0-9][a-z0-9-]*)\.spacefast\.app$/i;
+const BRANCH_ROOT = '_cms-playground-branches';
 
 function tryParseJson(text) {
   if (!text || typeof text !== 'string') {
@@ -209,8 +210,32 @@ export function parseSpacefastReceipt(rawJson) {
   };
 }
 
-function remoteObjectPath(location, relPath) {
-  return location.prefix ? `${location.prefix}/${relPath}` : relPath;
+function assertMainPath(path) {
+  if (path === BRANCH_ROOT || path.startsWith(`${BRANCH_ROOT}/`)) {
+    throw new PlaygroundError(`Spacefast reserves "${BRANCH_ROOT}" for remote branches.`, {
+      code: 'invalid_remote_mount',
+      exitCode: EXIT_CODES.VALIDATION,
+    });
+  }
+}
+
+// sf records --git-branch on the version, but fetch only addresses a space and path.
+function remoteObjectPath({ branch, prefix }, relPath = '') {
+  if (branch === 'main') {
+    assertMainPath(prefix || relPath);
+    return [prefix, relPath].filter(Boolean).join('/');
+  }
+  // Keep slash-separated branch names in one unambiguous directory.
+  return [BRANCH_ROOT, Buffer.from(branch).toString('hex'), prefix, relPath].filter(Boolean).join('/');
+}
+
+function checkManifestBranch(manifest, location) {
+  if ((manifest?.branch ?? 'main') !== location.branch) {
+    throw new PlaygroundError(`Spacefast manifest does not belong to branch "${location.branch}".`, {
+      code: 'invalid_remote_manifest',
+      exitCode: EXIT_CODES.VALIDATION,
+    });
+  }
 }
 
 export const spacefastProvider = {
@@ -258,14 +283,17 @@ export const spacefastProvider = {
 
       await runSfCommand(args, options);
 
+      let manifest;
       try {
-        return JSON.parse(readFileSync(outFile, 'utf8'));
+        manifest = JSON.parse(readFileSync(outFile, 'utf8'));
       } catch {
         throw new PlaygroundError(`Corrupt remote state manifest in Spacefast space "${location.target}".`, {
           code: 'invalid_remote_manifest',
           exitCode: EXIT_CODES.VALIDATION,
         });
       }
+      checkManifestBranch(manifest, location);
+      return manifest;
     } catch (error) {
       if (error?.isNotFound || error?.code === 'remote_not_found') {
         return null;
@@ -340,11 +368,14 @@ export const spacefastProvider = {
   },
 
   async push({ location, sourceDir, manifest, diff = null, message = null, options = {}, log = () => {} }) {
+    checkManifestBranch(manifest, location);
+    const prefix = remoteObjectPath(location);
     const stageDir = mkdtempSync(join(tmpdir(), 'cms-pg-sf-push-'));
-    const stageRoot = location.prefix ? resolveSafePath(stageDir, location.prefix) : stageDir;
 
     try {
+      const stageRoot = prefix ? resolveSafePath(stageDir, prefix) : stageDir;
       const allRelPaths = Object.keys(manifest.files ?? {});
+      if (!prefix) allRelPaths.forEach(assertMainPath);
       const { bytes } = copyStateFiles(sourceDir, stageRoot, allRelPaths);
 
       const manifestStagePath = join(stageRoot, STATE_MANIFEST_FILENAME);
@@ -362,8 +393,9 @@ export const spacefastProvider = {
         String(access),
         '--git-branch',
         location.branch,
+        // A snapshot would remove every sibling branch from the live space.
         '--publish-mode',
-        'snapshot',
+        'additive',
         '--json',
         '-y',
       ];

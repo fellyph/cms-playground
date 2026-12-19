@@ -15,7 +15,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { loadBlueprint, runBlueprint, validateBlueprintSteps } from './blueprints.js';
 import { getCacheDir } from './cache.js';
-import { EXIT_CODES, PlaygroundError } from './errors.js';
+import { EXIT_CODES, PlaygroundError, classifyError } from './errors.js';
 import { createOverlayFsMountHandler, removeDirForce } from './overlay-fs.js';
 import {
   commitPreparedSite,
@@ -93,8 +93,15 @@ function acquireSiteLock(absSite, cms) {
       let existing = null;
       try {
         existing = JSON.parse(readFileSync(lockPath, 'utf8'));
-      } catch {
-        // Corrupt lock file — treat as stale.
+      } catch (readError) {
+        if (readError.code === 'ENOENT' && attempt === 0) continue;
+        // A competing process may still be writing its PID after exclusive creation.
+        throw new PlaygroundError(`Could not verify the site lock for ${absSite}`, {
+          code: 'site_locked',
+          exitCode: EXIT_CODES.CONFLICT,
+          retryable: true,
+          suggestions: ['Retry after the other process finishes. Check for an incomplete lock if this persists.'],
+        });
       }
 
       if (existing && isProcessAlive(existing.pid)) {
@@ -359,7 +366,7 @@ async function bootSite({
   let rootHostDir = absSite ?? stageDir ?? null;
   let rootMountHandler = null;
 
-  const releaseAll = () => {
+  const releaseAll = ({ keepRemoteSite = false } = {}) => {
     siteLock?.release();
     if (upperDir) {
       const dirToClean = upperDir;
@@ -376,7 +383,7 @@ async function bootSite({
       ephemeralRootDir = null;
       removeDirForce(dirToClean);
     }
-    if (remoteTempDir) {
+    if (remoteTempDir && !keepRemoteSite) {
       const dirToClean = remoteTempDir;
       remoteTempDir = null;
       removeDirForce(dirToClean);
@@ -1504,6 +1511,46 @@ export async function startPlayground({
       });
     };
 
+    let closePromise;
+    async function shutdown() {
+      isClosing = true;
+      let keepRemoteSite = false;
+      try {
+        if (server) await closeHttpServer(server);
+        if (workerPool) await workerPool.close();
+        await serialized(() => {});
+        if (syncOnExit && booted.remoteSession) {
+          statusLog('Auto-syncing remote state on exit...');
+          try {
+            await booted.remoteSession.push({ message: 'Auto-sync on exit' });
+          } catch (error) {
+            keepRemoteSite = true;
+            const failure = classifyError(error);
+            const recoveryPath = booted.rootHostDir;
+            throw new PlaygroundError(
+              `Sync on exit failed. ${failure.message} Unsynced site kept at ${recoveryPath}`,
+              {
+                code: failure.code,
+                exitCode: failure.exitCode,
+                retryable: failure.retryable,
+                recoveryPath,
+                suggestions: [
+                  'Copy the site to a permanent directory before retrying sync with --site=<copy>.',
+                  ...failure.suggestions,
+                ],
+                cause: failure,
+              }
+            );
+          }
+        }
+      } finally {
+        try {
+          php.exit();
+        } catch {}
+        booted.releaseSiteLock({ keepRemoteSite });
+      }
+    }
+
     const landingPage = loadedBlueprint?.blueprint?.landingPage ?? adapter.adminPath ?? '/';
 
     return {
@@ -1527,27 +1574,8 @@ export async function startPlayground({
       dispatch,
       runCli,
       publish: triggerPublish,
-      close: async () => {
-        isClosing = true;
-        if (server) {
-          await closeHttpServer(server);
-        }
-        if (workerPool) {
-          await workerPool.close();
-        }
-        await serialized(() => {}).catch(() => {});
-        if (syncOnExit && booted.remoteSession) {
-          try {
-            statusLog('Auto-syncing remote state on exit...');
-            await booted.remoteSession.push({ message: 'Auto-sync on exit' });
-          } catch (error) {
-            statusLog(`Auto-sync on exit failed: ${error?.message ?? error}`);
-          }
-        }
-        try {
-          php.exit();
-        } catch {}
-        booted.releaseSiteLock?.();
+      close() {
+        return closePromise ??= shutdown();
       },
     };
   } catch (error) {
@@ -1879,27 +1907,32 @@ export async function syncRemoteSite({
     });
   }
 
-  const session = createRemoteSyncSession({
-    remoteMount,
-    branch: remoteBranch ?? undefined,
-    adapter,
-    siteDir,
-    providerOptions: remoteOptions,
-    log: statusLog,
-  });
+  const lock = !dryRun && direction !== 'status' ? acquireSiteLock(siteDir, adapter?.name) : null;
+  try {
+    const session = createRemoteSyncSession({
+      remoteMount,
+      branch: remoteBranch ?? undefined,
+      adapter,
+      siteDir,
+      providerOptions: remoteOptions,
+      log: statusLog,
+    });
 
-  if (direction === 'status') {
-    const { dirty, diff } = session.getDiff();
-    return {
-      ...session.getStatus(),
-      status: 'status',
-      dirty,
-      diff,
-    };
+    if (direction === 'status') {
+      const { dirty, diff } = session.getDiff();
+      return {
+        ...session.getStatus(),
+        status: 'status',
+        dirty,
+        diff,
+      };
+    }
+
+    const result = await session.sync({ direction, force, dryRun, message });
+    return { ...result, location: session.location };
+  } finally {
+    lock?.release();
   }
-
-  const result = await session.sync({ direction, force, dryRun, message });
-  return { ...result, location: session.location };
 }
 
 /**

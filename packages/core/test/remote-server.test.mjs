@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   publishStatic,
+  sha256File,
   startPlayground,
   syncRemoteSite,
 } from '../src/index.js';
@@ -84,6 +86,121 @@ function createSqliteTestAdapter() {
 }
 
 describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacefast static publish', () => {
+  it('takes a consistent snapshot between PHP requests with two workers', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-workers-'));
+    const site = join(root, 'site');
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const adapter = createSqliteTestAdapter();
+    const instance = await startPlayground({ adapter, site, remoteMount, workers: 2, quiet: true, port: 0 });
+    const release = join(site, 'release');
+    t.after(async () => {
+      writeFileSync(release, '');
+      await instance.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    writeFileSync(join(site, 'update.php'), `<?php
+      $db = new PDO('sqlite:' . __DIR__ . '/data/notes.sqlite');
+      $db->exec("INSERT INTO notes (body) VALUES ('first')");
+      file_put_contents(__DIR__ . '/paused', '');
+      $deadline = microtime(true) + 10;
+      while (!file_exists(__DIR__ . '/release')) {
+        if (microtime(true) >= $deadline) throw new Exception('Timed out waiting for release');
+        usleep(10000);
+        clearstatcache();
+      }
+      file_put_contents(__DIR__ . '/data/title.txt', 'first');
+    `);
+    writeFileSync(join(site, 'next.php'), `<?php file_put_contents(__DIR__ . '/data/title.txt', 'second');`);
+    const update = fetch(instance.url + '/update.php');
+    const deadline = Date.now() + 10000;
+    while (!existsSync(join(site, 'paused')) && Date.now() < deadline) await delay(10);
+    assert.ok(existsSync(join(site, 'paused')));
+    const push = instance.triggerSync();
+    const next = instance.dispatch({ url: instance.url + '/next.php' });
+    try {
+      assert.equal(await Promise.race([push.then(() => 'pushed'), delay(100, 'pending')]), 'pending');
+    } finally {
+      writeFileSync(release, '');
+    }
+    assert.equal((await update).status, 200);
+    const { manifest } = await push;
+    assert.equal((await next).status, 200);
+    assert.equal(readFileSync(join(site, 'data/title.txt'), 'utf8'), 'second');
+
+    const restored = join(root, 'restored');
+    await syncRemoteSite({ adapter, remoteMount, site: restored, direction: 'pull' });
+    for (const [path, entry] of Object.entries(manifest.files)) {
+      assert.equal(sha256File(join(restored, path)), entry.sha256);
+    }
+    assert.equal(readFileSync(join(restored, 'data/title.txt'), 'utf8'), 'first');
+    const copy = await startPlayground({ adapter, site: restored, port: 0, quiet: true });
+    try {
+      const { notes } = await (await fetch(copy.url + '/notes')).json();
+      assert.deepEqual(notes.map((note) => note.body), ['first']);
+    } finally {
+      await copy.close();
+    }
+    await assert.rejects(instance.triggerSync({ direction: 'invalid' }), { code: 'invalid_sync_direction' });
+    assert.equal((await fetch(instance.url + '/notes')).status, 200);
+    assert.equal((await instance.triggerSync()).status, 'pushed');
+  });
+
+  it('excludes standalone writers from live sites and releases the lock after a failed sync', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-lock-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const site = join(root, 'site');
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const options = { adapter: createSqliteTestAdapter(), site, remoteMount, quiet: true };
+    const instance = await startPlayground({ ...options, listen: false });
+    try {
+      for (const direction of ['pull', 'push', 'both']) {
+        await assert.rejects(syncRemoteSite({ ...options, direction, force: true }), { code: 'site_locked' });
+      }
+      assert.equal(existsSync(join(root, 'store')), false);
+      assert.equal((await instance.triggerSync()).status, 'pushed');
+    } finally {
+      await instance.close();
+    }
+    await assert.rejects(syncRemoteSite({ ...options, direction: 'invalid' }), { code: 'invalid_sync_direction' });
+    assert.equal(existsSync(join(site, '.cms-playground.lock')), false);
+    assert.equal((await syncRemoteSite({ ...options, direction: 'pull' })).status, 'pulled');
+    const lock = join(site, '.cms-playground.lock');
+    writeFileSync(lock, '');
+    await assert.rejects(syncRemoteSite(options), { code: 'site_locked' });
+    assert.equal(readFileSync(lock, 'utf8'), '');
+  });
+
+  it('keeps the temporary site when sync on exit conflicts and makes close idempotent', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-recover-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const adapter = createSqliteTestAdapter();
+    const instance = await startPlayground({ adapter, remoteMount, quiet: true, syncOnExit: true });
+    instance.php.writeFile('/var/www/html/data/unsynced.txt', 'local edit');
+
+    const writer = join(root, 'writer');
+    mkdirSync(join(writer, 'data'), { recursive: true });
+    writeFileSync(join(writer, 'data/unsynced.txt'), 'remote edit');
+    await syncRemoteSite({ adapter, remoteMount, site: writer });
+
+    let recoveryPath;
+    await assert.rejects(instance.close(), (error) => {
+      assert.equal(error.code, 'remote_conflict');
+      assert.equal(error.exitCode, 30);
+      recoveryPath = error.recoveryPath;
+      assert.ok(recoveryPath);
+      t.after(() => rmSync(recoveryPath, { recursive: true, force: true }));
+      return true;
+    });
+    await assert.rejects(instance.close(), { code: 'remote_conflict', recoveryPath });
+    assert.equal(readFileSync(join(recoveryPath, 'data/unsynced.txt'), 'utf8'), 'local edit');
+    await assert.rejects(fetch(instance.url));
+    const reader = join(root, 'reader');
+    await syncRemoteSite({ adapter, site: reader, direction: 'pull', remoteMount });
+    assert.equal(readFileSync(join(reader, 'data/unsynced.txt'), 'utf8'), 'remote edit');
+  });
+
   it('keeps unsynced edits on startup and aborts conflicting pulls before applying other files', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'cms-pg-reopen-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));

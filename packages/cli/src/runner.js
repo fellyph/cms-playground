@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { getAdapter, listAdapters, registerAdapter } from '@cms-playground/core/adapter';
-import { EXIT_CODES, PlaygroundError } from '@cms-playground/core/errors';
+import { EXIT_CODES, PlaygroundError, classifyError, toErrorPayload } from '@cms-playground/core/errors';
 import { parseMountSpec } from '@cms-playground/core/runtime';
 import { buildCliMap, findCommandHelp, renderCommandHelp, renderGlobalHelp } from './map.js';
 import { loadProjectConfig } from './project-config.js';
@@ -1215,15 +1215,21 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       });
     }
 
+    let shuttingDown = false;
     const shutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       if (!effectiveQuiet) {
         console.log(`\n${ui.palette.dim(`Stopping ${adapter.label} playground...`)}`);
       }
       try {
         await instance.close();
+      } catch (error) {
+        const failure = classifyError(error);
+        process.exitCode = failure.exitCode;
+        console.error(options.json ? JSON.stringify(toErrorPayload(failure)) : ui.formatError(failure));
       } finally {
         cleanupReadyFile();
-        process.exit(EXIT_CODES.OK);
       }
     };
 

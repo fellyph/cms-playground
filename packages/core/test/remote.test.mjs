@@ -3,13 +3,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
@@ -495,8 +496,7 @@ describe('@cms-playground/core spacefast:// provider with mocked sf CLI', () => 
     assert.equal(existsSync(join(root, 'preview')), false);
   });
 
-  it('handles empty space (404), push staging & receipt parsing, and incremental pull', async () => {
-    const siteDir = makeTmpDir('cms-pg-sf-site-');
+  function mockSpacefast() {
     const calls = [];
     const remoteObjects = new Map();
 
@@ -518,20 +518,13 @@ describe('@cms-playground/core spacefast:// provider with mocked sf CLI', () => 
 
       if (args[0] === 'publish') {
         const stageDir = args[1];
-        // Capture all staged files into our mock Spacefast bucket
-        const capture = (dir, relBase = '') => {
-          const manifestPath = join(dir, relBase, STATE_MANIFEST_FILENAME);
-          if (existsSync(manifestPath)) {
-            const key = relBase ? `${relBase}/${STATE_MANIFEST_FILENAME}` : STATE_MANIFEST_FILENAME;
-            remoteObjects.set(key, readFileSync(manifestPath));
-            const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-            for (const relPath of Object.keys(manifest.files)) {
-              const fullKey = relBase ? `${relBase}/${relPath}` : relPath;
-              remoteObjects.set(fullKey, readFileSync(join(dir, fullKey)));
-            }
-          }
-        };
-        capture(stageDir, 'wp-state');
+        // sf fetch addresses the live space by path. Git metadata has no effect on reads.
+        if (args[args.indexOf('--publish-mode') + 1] !== 'additive') remoteObjects.clear();
+        for (const entry of readdirSync(stageDir, { recursive: true, withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          const file = join(entry.parentPath, entry.name);
+          remoteObjects.set(relative(stageDir, file).split(sep).join('/'), readFileSync(file));
+        }
 
         return {
           stdout: JSON.stringify({
@@ -550,7 +543,89 @@ describe('@cms-playground/core spacefast:// provider with mocked sf CLI', () => 
 
       throw new Error(`Unexpected sf command: ${args.join(' ')}`);
     };
+    return { calls, remoteObjects, mockExecFile };
+  }
 
+  it('isolates Spacefast reads, updates and conflicts by branch in one space and prefix', async (t) => {
+    const root = makeTmpDir();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const { mockExecFile } = mockSpacefast();
+    const session = (dir, branch) => createRemoteSyncSession({
+      remoteMount: `sf://my-cms/wp-state#${branch}`,
+      siteDir: join(root, dir),
+      providerOptions: { execFile: mockExecFile },
+    });
+    const check = async (dir, branch, revision, content) => {
+      const reader = session(dir, branch);
+      const { manifest } = await reader.pull();
+      assert.equal(manifest.branch, branch);
+      assert.equal(manifest.revision, revision);
+      assert.equal(readFileSync(join(root, dir, 'page.txt'), 'utf8'), content);
+      return reader;
+    };
+
+    const main = session('main', 'main');
+    const feature = session('feature', 'feature/v2');
+    mkdirSync(join(root, 'main'));
+    mkdirSync(join(root, 'feature'));
+    writeFileSync(join(root, 'main/page.txt'), 'live');
+    writeFileSync(join(root, 'feature/page.txt'), 'draft');
+    const live = await main.push();
+    const draft = await feature.push();
+    assert.notEqual(live.manifest.revision, draft.manifest.revision);
+    await check('live-copy', 'main', live.manifest.revision, 'live');
+    const stale = await check('draft-copy', 'feature/v2', draft.manifest.revision, 'draft');
+
+    writeFileSync(join(root, 'feature/page.txt'), 'reviewed');
+    const updated = await feature.push();
+    assert.equal(updated.manifest.parentRevision, draft.manifest.revision);
+    await check('still-live', 'main', live.manifest.revision, 'live');
+    await check('new-draft', 'feature/v2', updated.manifest.revision, 'reviewed');
+    writeFileSync(join(root, 'draft-copy/page.txt'), 'old draft');
+    await assert.rejects(stale.push(), { code: 'remote_conflict' });
+    assert.equal((await main.push()).status, 'unchanged');
+    writeFileSync(join(root, 'main/page.txt'), 'published');
+    await main.push();
+    await check('after-main-push', 'feature/v2', updated.manifest.revision, 'reviewed');
+
+    const missing = await session('missing', 'feature').pull();
+    assert.equal(missing.status, 'empty');
+    assert.equal(existsSync(join(root, 'missing/page.txt')), false);
+  });
+
+  it('refuses legacy Spacefast state from another branch even with force', async (t) => {
+    const siteDir = makeTmpDir();
+    t.after(() => rmSync(siteDir, { recursive: true, force: true }));
+    const { mockExecFile, remoteObjects, calls } = mockSpacefast();
+    remoteObjects.set(STATE_MANIFEST_FILENAME, JSON.stringify({ branch: 'old', files: {} }));
+    const session = createRemoteSyncSession({
+      siteDir,
+      remoteMount: 'sf://my-cms',
+      providerOptions: { execFile: mockExecFile },
+    });
+    await assert.rejects(session.pull(), { code: 'invalid_remote_manifest' });
+    await assert.rejects(session.push({ force: true }), { code: 'invalid_remote_manifest' });
+    assert.ok(calls.every(({ args }) => args[0] === 'fetch'));
+  });
+
+  it('reserves the Spacefast branch directory against main prefixes and uploads', async (t) => {
+    const siteDir = makeTmpDir();
+    t.after(() => rmSync(siteDir, { recursive: true, force: true }));
+    const { mockExecFile, calls } = mockSpacefast();
+    const options = { siteDir, providerOptions: { execFile: mockExecFile } };
+    const reserved = '_cms-playground-branches';
+    const nested = createRemoteSyncSession({ ...options, remoteMount: `sf://my-cms/${reserved}/test` });
+    await assert.rejects(nested.pull(), { code: 'invalid_remote_mount' });
+    const root = createRemoteSyncSession({ ...options, remoteMount: 'sf://my-cms' });
+    mkdirSync(join(siteDir, reserved));
+    writeFileSync(join(siteDir, reserved, 'page.txt'), 'overwrite');
+    await assert.rejects(root.push(), { code: 'invalid_remote_mount' });
+    assert.ok(calls.every(({ args }) => args[0] === 'fetch'));
+  });
+
+  it('handles empty space (404), push staging & receipt parsing, and incremental pull', async () => {
+    const siteDir = makeTmpDir('cms-pg-sf-site-');
+    const { mockExecFile, calls } = mockSpacefast();
     try {
       const session = createRemoteSyncSession({
         remoteMount: 'spacefast://my-cms/wp-state?team=acme&access=private#main',
@@ -592,7 +667,7 @@ describe('@cms-playground/core spacefast:// provider with mocked sf CLI', () => 
       assert.ok(publishCall.args.includes('--git-branch'));
       assert.ok(publishCall.args.includes('main'));
       assert.ok(publishCall.args.includes('--publish-mode'));
-      assert.ok(publishCall.args.includes('snapshot'));
+      assert.ok(publishCall.args.includes('additive'));
       assert.ok(publishCall.args.includes('--json'));
       assert.ok(publishCall.args.includes('-y'));
       assert.ok(publishCall.args.includes('--message'));
