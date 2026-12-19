@@ -111,10 +111,10 @@ export async function createWorkerPool({ count, primaryHandler, adapter, url, wo
     }
   }
 
-  let closed = false;
+  let closing = null;
+  let primaryRunning = false;
   let nextReqId = 1;
   const waitQueue = [];
-  const primaryWaitQueue = [];
 
   const primarySlot = {
     id: 0,
@@ -205,101 +205,66 @@ export async function createWorkerPool({ count, primaryHandler, adapter, url, wo
   // synchronous PHP-WASM execution never blocks the main Node HTTP event loop.
   const slots = workerSlots.length > 0 ? workerSlots : [primarySlot];
 
-  function drain(slot) {
-    if (closed) {
-      slot.busy = false;
-      return;
-    }
+  // Primary tasks form a barrier in the same FIFO as HTTP requests. Earlier
+  // requests finish in parallel, and later requests wait until the task settles.
+  function drain() {
+    if (primaryRunning) return;
+    while (waitQueue.length) {
+      const next = waitQueue[0];
+      if (next.task) {
+        if (slots.some((slot) => slot.busy)) return;
+        waitQueue.shift();
+        primaryRunning = true;
+        Promise.resolve()
+          .then(next.task)
+          .then(next.resolve, next.reject)
+          .finally(() => {
+            primaryRunning = false;
+            drain();
+          });
+        return;
+      }
 
-    // Prioritize exclusive primary tasks on Slot 0 if any are waiting.
-    if (slot === primarySlot && primaryWaitQueue.length > 0) {
-      const nextPrimary = primaryWaitQueue.shift();
+      const slot = slots.find((candidate) => !candidate.busy);
+      if (!slot) return;
+      waitQueue.shift();
       slot.busy = true;
       Promise.resolve()
-        .then(nextPrimary.task)
-        .then(nextPrimary.resolve, nextPrimary.reject)
-        .finally(() => drain(slot));
-      return;
-    }
-
-    if (waitQueue.length > 0) {
-      const next = waitQueue.shift();
-      slot.busy = true;
-      slot
-        .execute(next.req)
+        .then(() => slot.execute(next.req))
         .then(next.resolve, next.reject)
-        .finally(() => drain(slot));
-      return;
+        .finally(() => {
+          slot.busy = false;
+          drain();
+        });
     }
+  }
 
-    slot.busy = false;
+  function enqueue(work) {
+    if (closing) return Promise.reject(new Error('Worker pool is closed'));
+    return new Promise((resolve, reject) => {
+      waitQueue.push({ ...work, resolve, reject });
+      drain();
+    });
   }
 
   function dispatchPhp(req) {
-    if (closed) {
-      return Promise.reject(new Error('Worker pool is closed'));
-    }
-
-    const idleSlot = slots.find((s) => !s.busy);
-    if (idleSlot) {
-      idleSlot.busy = true;
-      return new Promise((resolve, reject) => {
-        idleSlot
-          .execute(req)
-          .then(resolve, reject)
-          .finally(() => drain(idleSlot));
-      });
-    }
-
-    return new Promise((resolve, reject) => {
-      waitQueue.push({ req, resolve, reject });
-    });
+    return enqueue({ req });
   }
 
   function runOnPrimary(task) {
-    if (closed) {
-      return Promise.reject(new Error('Worker pool is closed'));
-    }
-
-    if (!primarySlot.busy) {
-      primarySlot.busy = true;
-      return new Promise((resolve, reject) => {
-        Promise.resolve()
-          .then(task)
-          .then(resolve, reject)
-          .finally(() => drain(primarySlot));
-      });
-    }
-
-    return new Promise((resolve, reject) => {
-      primaryWaitQueue.push({ task, resolve, reject });
-    });
+    return enqueue({ task });
   }
 
-  async function close() {
-    if (closed) {
-      return;
-    }
-    closed = true;
-
-    const closeErr = new Error('Playground worker pool is shutting down');
-    while (waitQueue.length > 0) {
-      waitQueue.shift().reject(closeErr);
-    }
-    while (primaryWaitQueue.length > 0) {
-      primaryWaitQueue.shift().reject(closeErr);
-    }
-
-    await Promise.all(
-      workers.map(async (worker) => {
+  function close() {
+    // Let accepted writes finish before releasing the site or syncing on exit.
+    return closing ??= runOnPrimary(async () => {
+      await Promise.all(workers.map(async (worker) => {
         try {
           worker.postMessage({ type: 'close' });
         } catch {}
-        try {
-          await worker.terminate();
-        } catch {}
-      })
-    );
+        await worker.terminate().catch(() => {});
+      }));
+    });
   }
 
   return {

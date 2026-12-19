@@ -93,8 +93,15 @@ function acquireSiteLock(absSite, cms) {
       let existing = null;
       try {
         existing = JSON.parse(readFileSync(lockPath, 'utf8'));
-      } catch {
-        // Corrupt lock file — treat as stale.
+      } catch (readError) {
+        if (readError.code === 'ENOENT' && attempt === 0) continue;
+        // A competing process may still be writing its PID after exclusive creation.
+        throw new PlaygroundError(`Could not verify the site lock for ${absSite}`, {
+          code: 'site_locked',
+          exitCode: EXIT_CODES.CONFLICT,
+          retryable: true,
+          suggestions: ['Retry after the other process finishes. Check for an incomplete lock if this persists.'],
+        });
       }
 
       if (existing && isProcessAlive(existing.pid)) {
@@ -1900,27 +1907,32 @@ export async function syncRemoteSite({
     });
   }
 
-  const session = createRemoteSyncSession({
-    remoteMount,
-    branch: remoteBranch ?? undefined,
-    adapter,
-    siteDir,
-    providerOptions: remoteOptions,
-    log: statusLog,
-  });
+  const lock = !dryRun && direction !== 'status' ? acquireSiteLock(siteDir, adapter?.name) : null;
+  try {
+    const session = createRemoteSyncSession({
+      remoteMount,
+      branch: remoteBranch ?? undefined,
+      adapter,
+      siteDir,
+      providerOptions: remoteOptions,
+      log: statusLog,
+    });
 
-  if (direction === 'status') {
-    const { dirty, diff } = session.getDiff();
-    return {
-      ...session.getStatus(),
-      status: 'status',
-      dirty,
-      diff,
-    };
+    if (direction === 'status') {
+      const { dirty, diff } = session.getDiff();
+      return {
+        ...session.getStatus(),
+        status: 'status',
+        dirty,
+        diff,
+      };
+    }
+
+    const result = await session.sync({ direction, force, dryRun, message });
+    return { ...result, location: session.location };
+  } finally {
+    lock?.release();
   }
-
-  const result = await session.sync({ direction, force, dryRun, message });
-  return { ...result, location: session.location };
 }
 
 /**
