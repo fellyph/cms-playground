@@ -994,7 +994,11 @@ export async function startPlayground({
 
       publishInProgress = true;
       try {
-        const config = normalizePublishOptions({ ...publishConfig, ...overrides });
+        const config = normalizePublishOptions({
+          ...publishConfig,
+          ...overrides,
+          target: overrides?.target ?? publishConfig?.target,
+        });
         const { manifest, bytes, ...summary } = await publishSite({
           booted,
           adapter,

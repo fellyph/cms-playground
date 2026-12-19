@@ -8,6 +8,7 @@ import {
   buildManifest,
   computeManifestDiff,
   crawlSite,
+  exportStaticSite,
   getPublisher,
   listPublishers,
   normalizeBaseUrl,
@@ -100,6 +101,32 @@ describe('@cms-playground/core static publishing', () => {
       sourceToOutput,
     });
     assert.ok(xmlOut.includes('<loc>https://example.com/about/</loc>'));
+  });
+
+  it('rewrites GET form actions only when their destinations were exported', async () => {
+    const siteUrl = 'https://cms.example';
+    const html = [
+      `<form action="${siteUrl}/"></form>`,
+      `<form method="get" action="${siteUrl}/search"><input name="q"></form>`,
+      `<form method="post" action="${siteUrl}/"></form>`,
+      `<form method="dialog" action="${siteUrl}/"></form>`,
+    ].join('\n');
+    const dispatch = async ({ url }) => ({
+      status: url === '/' || url === '/search' ? 200 : 404,
+      headers: { 'content-type': 'text/html' },
+      body: Buffer.from(url === '/' ? html : '<p>Result</p>'),
+    });
+
+    for (const baseUrl of [null, 'https://cdn.example/docs']) {
+      const { files } = await exportStaticSite({ siteUrl, baseUrl, dispatch });
+      assert.equal(files.has('search/index.html'), false);
+      const home = new TextDecoder().decode(files.get('index.html').body);
+      const homepage = baseUrl ? `${baseUrl}/` : 'index.html';
+      assert.ok(home.includes(`<form action="${homepage}">`));
+      assert.ok(home.includes(`<form method="get" action="${siteUrl}/search">`));
+      assert.ok(home.includes(`<form method="post" action="${siteUrl}/">`));
+      assert.ok(home.includes(`<form method="dialog" action="${siteUrl}/">`));
+    }
   });
 
   it('computes content-addressed manifests and incremental diffs', () => {
@@ -356,10 +383,16 @@ describe('@cms-playground/core static publishing', () => {
     assert.deepEqual(status.lastPublish, summary);
     assert.equal(status.inProgress, false);
     assert.ok(!JSON.stringify(status).includes(config.token));
-    await live.publish({ branch: 'other', dryRun: false });
+    const outputDir = join(site, 'local');
+    const inherited = await live.publish({ target: undefined, outputDir, branch: 'other', dryRun: false });
+    assert.equal(inherited.target, target);
+    assert.equal(existsSync(outputDir), false);
     assert.equal(calls.at(-1).options.branch, 'other');
     assert.equal(calls.at(-1).options.dryRun, false);
     assert.equal(calls.at(-1).options.team, config.team);
+    const local = await live.publish({ target: 'local', outputDir });
+    assert.equal(local.target, 'local');
+    assert.ok(existsSync(join(outputDir, 'index.html')));
   });
 
   it('exports a live PHP-WASM site headlessly with publishStatic() and via startPlayground POST /__publish', async () => {

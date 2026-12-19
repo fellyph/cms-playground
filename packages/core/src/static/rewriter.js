@@ -303,7 +303,10 @@ export function outputPathForUrlPath(urlPath, contentType = 'text/html', search 
  */
 export function rewriteUrl(
   rawUrl,
-  { currentOutputPath, currentSourceUrl, siteOrigin, baseUrl = null, urlMode = 'relative', sourceToOutput = new Map() }
+  {
+    currentOutputPath, currentSourceUrl, siteOrigin, baseUrl = null, urlMode = 'relative',
+    sourceToOutput = new Map(), requireMappedPath = false,
+  }
 ) {
   if (!rawUrl || typeof rawUrl !== 'string') {
     return rawUrl;
@@ -343,6 +346,7 @@ export function rewriteUrl(
     null;
 
   if (!targetOutputPath) {
+    if (requireMappedPath) return rawUrl;
     const cleanRel = withoutTrailingSlash.replace(/^\/+/, '');
     if (!cleanRel) {
       targetOutputPath = 'index.html';
@@ -485,11 +489,12 @@ export function rewriteHtml(html, context) {
     return '';
   });
 
-  // GET search forms can point at the local homepage. Preserve dynamic POST endpoints.
+  // The crawler skips form actions. Only point GET forms at pages we actually exported.
   out = out.replace(/<form\b[^>]*>/gi, (form) => {
-    if (/\smethod\s*=\s*["']?post\b/i.test(form)) return form;
+    if (/\smethod\s*=\s*["']?(?:post|dialog)\b/i.test(form)) return form;
     return form.replace(/(\saction\s*=\s*)(["'])(https?:\/\/[^"']+)\2/i, (match, prefix, quote, url) => {
-      return `${prefix}${quote}${rewriteUrl(url, context)}${quote}`;
+      const action = rewriteUrl(url, { ...context, requireMappedPath: true });
+      return `${prefix}${quote}${action}${quote}`;
     });
   });
 
