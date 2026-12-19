@@ -18,8 +18,8 @@ import {
 const DRUPAL_VERSION_RE = /^(latest|default|[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9.]+)?)$/;
 
 export function validateDrupalVersion(version) {
-  if (!version || version === 'latest' || version === 'default') {
-    return 'latest';
+  if (!version || version === 'default') {
+    return metadata.defaultVersion;
   }
 
   const normalized = String(version).replace(/^v/i, '');

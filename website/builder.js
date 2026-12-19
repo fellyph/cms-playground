@@ -17,7 +17,7 @@ export function buildCommand({
 
   const flag = "--" + cms;
   const cmsWithVersion =
-    cmsVersion && cmsVersion.toLowerCase() !== adapter.defaultVersion.toLowerCase() && cmsVersion.toLowerCase() !== "latest"
+    cmsVersion && cmsVersion.toLowerCase() !== adapter.defaultVersion.toLowerCase()
       ? `${flag}=${cmsVersion}`
       : flag;
 

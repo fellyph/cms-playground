@@ -54,6 +54,8 @@ test('switching CMS revalidates the PHP version and native command together', ()
   assert.equal(wp.cliCommand, 'npx @cms-playground/cli start --wp');
   assert.ok(wp.promptText.includes(wp.cliCommand));
   assert.doesNotMatch(wp.promptText, /cache:flush|native|TYPO3/);
+  const drupal = buildCommand({ cms: 'drupal', cmsVersion: 'latest' });
+  assert.equal(drupal.cliCommand, 'npx @cms-playground/cli start --drupal=latest');
 });
 
 test('website/app.js passes Node syntax check', async () => {

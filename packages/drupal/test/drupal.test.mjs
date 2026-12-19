@@ -12,7 +12,9 @@ import {
 
 describe('@cms-playground/drupal', () => {
   it('builds Drupal download URLs and rejects invalid versions', () => {
-    assert.equal(validateDrupalVersion(null), 'latest');
+    assert.equal(validateDrupalVersion(null), drupalAdapter.defaultVersion);
+    assert.equal(validateDrupalVersion('default'), drupalAdapter.defaultVersion);
+    assert.equal(drupalDownloadUrl(), 'https://ftp.drupal.org/files/projects/drupal-11.4.13.zip');
     assert.equal(validateDrupalVersion('11.4.13'), '11.4.13');
     assert.equal(drupalDownloadUrl('latest'), 'https://www.drupal.org/download-latest/zip');
     assert.equal(drupalDownloadUrl('11.4.13'), 'https://ftp.drupal.org/files/projects/drupal-11.4.13.zip');

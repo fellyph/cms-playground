@@ -134,11 +134,13 @@ npx @cms-playground/cli build-snapshot --joomla --blueprint=./blueprint.json --o
 
 ### Example: Drupal Blueprint
 
+The adapter defaults to Drupal 11.4.13. Its installer expects `autoload.php` at the site root. Drupal 12 moves the entry point under `web/` and requires PHP 8.5, so use Drupal 11 with this adapter.
+
 ```json
 {
   "preferredVersions": {
     "php": "8.4",
-    "drupal": "latest"
+    "drupal": "11.4.13"
   },
   "steps": [
     {
