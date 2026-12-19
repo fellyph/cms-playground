@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -219,47 +219,146 @@ describe('@cms-playground/core static publishing', () => {
     assert.equal(getPublisher('mock-edge'), custom);
   });
 
+  const testAdapter = {
+    name: 'test-static-php',
+    label: 'Test Static PHP',
+    defaultPhp: '8.4',
+    supportedPhp: ['8.4'],
+    defaultVersion: '1.0',
+    adminPath: '/admin/',
+    async resolveBundle() {
+      return { version: '1.0' };
+    },
+    async configure({ php, documentRoot, url }) {
+      php.mkdir(`${documentRoot}/assets`);
+      php.writeFile(`${documentRoot}/assets/style.css`, 'body { color: #111; }');
+      php.writeFile(
+        `${documentRoot}/index.php`,
+        `<?php
+        $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+        if ($path === '/about' || $path === '/about/') {
+            header('Content-Type: text/html; charset=utf-8');
+            echo '<!doctype html><html><head><link rel="stylesheet" href="${url}/assets/style.css"></head><body><h1>About</h1><a href="/">Home</a></body></html>';
+            return;
+        }
+        if (str_starts_with($path, '/admin')) {
+            header('Content-Type: text/html; charset=utf-8');
+            echo '<h1>Admin Area</h1>';
+            return;
+        }
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!doctype html><html><head><link rel="stylesheet" href="/assets/style.css"></head><body><h1>Home</h1><a href="/about">About</a><a href="/admin/">Admin</a></body></html>';
+        `
+      );
+    },
+    getFileNotFoundAction() {
+      return { type: 'internal-redirect', uri: '/index.php' };
+    },
+  };
+
+  it('matches local exports and errors across POST /__publish, overrides and publishStatic()', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-local-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const options = { adapter: testAdapter, quiet: true };
+    const headless = await publishStatic({ ...options, outputDir: join(root, 'headless') });
+    const liveDir = join(root, 'live');
+    const live = await startPlayground({ ...options, port: 0, publishStatic: liveDir });
+    t.after(() => live.close());
+    writeFileSync(liveDir, 'occupied');
+    await assert.rejects(publishStatic({ ...options, outputDir: liveDir }), /EEXIST|ENOTDIR|EPERM/);
+    const blocked = await fetch(live.publishUrl, { method: 'POST' });
+    assert.equal(blocked.status, 500);
+    assert.match(await blocked.text(), /EEXIST|ENOTDIR|EPERM/);
+    assert.equal(readFileSync(liveDir, 'utf8'), 'occupied');
+    rmSync(liveDir);
+
+    const response = await fetch(live.publishUrl, { method: 'POST' });
+    assert.equal(response.status, 200);
+    const summary = await response.json();
+    assert.equal(summary.target, 'local');
+    assert.equal(summary.totalBytes, headless.bytes);
+    assert.equal(summary.filesWritten, headless.filesWritten);
+    assert.equal(summary.outputDir, liveDir);
+    assert.ok(!('manifest' in summary));
+    for (const path of Object.keys(headless.manifest.files)) {
+      assert.deepEqual(readFileSync(join(liveDir, path)), readFileSync(join(headless.outputDir, path)));
+    }
+
+    const overrides = { baseUrl: 'https://example.test', exclude: ['/about'], writeManifest: false };
+    const copy = await live.publish({ ...overrides, outputDir: join(root, 'copy') });
+    const direct = await publishStatic({ ...options, ...overrides, outputDir: join(root, 'direct') });
+    assert.equal(copy.pages, 1);
+    assert.equal(copy.pages, direct.pages);
+    assert.equal(copy.totalBytes, direct.bytes);
+    for (const result of [copy, direct]) {
+      assert.equal(existsSync(join(result.outputDir, MANIFEST_FILENAME)), false);
+      assert.ok(readFileSync(join(result.outputDir, 'index.html'), 'utf8').includes('https://example.test/assets/style.css'));
+    }
+    const invalid = { target: 'missing-publisher' };
+    await assert.rejects(live.publish(invalid), { code: 'invalid_option' });
+    await assert.rejects(publishStatic({ ...options, ...invalid }), { code: 'invalid_option' });
+  });
+
+  it('forwards the same remote options and recovers after provider failures', async (t) => {
+    const calls = [];
+    let fail = true;
+    const target = 'test-remote';
+    registerPublisher({
+      name: target,
+      async publish({ files, manifest, options }) {
+        calls.push({ options, home: files.get('index.html').body });
+        if (fail) throw new Error('Remote unavailable');
+        return {
+          target, filesWritten: files.size, bytes: manifest.stats.totalBytes,
+          url: 'https://live.example', versionUrl: 'https://preview.example',
+          spaceId: 'site', versionId: 'v1', dryRun: options.dryRun,
+        };
+      },
+    });
+    const config = { target, team: 'demo', space: 'test', branch: 'preview', dryRun: true, token: 'private-token' };
+    const site = mkdtempSync(join(tmpdir(), 'cms-pg-publish-'));
+    t.after(() => rmSync(site, { recursive: true, force: true }));
+    const options = { adapter: testAdapter, quiet: true };
+    const live = await startPlayground({ ...options, port: 0, publishStatic: config });
+    t.after(() => live.close());
+    const post = () => fetch(live.publishUrl, { method: 'POST' });
+    const error = await post();
+    assert.equal(error.status, 500);
+    assert.match(await error.text(), /Remote unavailable/);
+    await assert.rejects(publishStatic({ ...options, site, ...config }), /Remote unavailable/);
+    assert.equal(existsSync(join(site, '.cms-playground.lock')), false);
+    assert.ok(existsSync(join(site, 'index.php')));
+    assert.deepEqual(calls[0], calls[1]);
+
+    fail = false;
+    const response = await post();
+    assert.equal(response.status, 200);
+    const summary = await response.json();
+    const direct = await publishStatic({ ...options, ...config });
+    assert.deepEqual(calls[2], calls[3]);
+    assert.equal(calls[2].options.outputDir, './dist');
+    assert.equal(calls[2].options.writeManifest, true);
+    assert.equal(calls[2].options.token, config.token);
+    assert.equal(calls[2].options.branch, config.branch);
+    for (const key of ['target', 'url', 'versionUrl', 'versionId', 'spaceId', 'dryRun', 'pages', 'assets', 'filesWritten', 'filesDeleted']) {
+      assert.equal(summary[key], direct[key], key);
+    }
+    assert.equal(summary.versionId, 'v1');
+    assert.equal(summary.totalBytes, direct.bytes);
+    const status = await (await fetch(live.publishUrl)).json();
+    assert.deepEqual(status.lastPublish, summary);
+    assert.equal(status.inProgress, false);
+    assert.ok(!JSON.stringify(status).includes(config.token));
+    await live.publish({ branch: 'other', dryRun: false });
+    assert.equal(calls.at(-1).options.branch, 'other');
+    assert.equal(calls.at(-1).options.dryRun, false);
+    assert.equal(calls.at(-1).options.team, config.team);
+  });
+
   it('exports a live PHP-WASM site headlessly with publishStatic() and via startPlayground POST /__publish', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-static-'));
     const headlessOut = join(workDir, 'headless-dist');
     const liveOut = join(workDir, 'live-dist');
-
-    const testAdapter = {
-      name: 'test-static-php',
-      label: 'Test Static PHP',
-      defaultPhp: '8.4',
-      supportedPhp: ['8.4'],
-      defaultVersion: '1.0',
-      adminPath: '/admin/',
-      async resolveBundle() {
-        return { version: '1.0' };
-      },
-      async configure({ php, documentRoot, url }) {
-        php.mkdir(`${documentRoot}/assets`);
-        php.writeFile(`${documentRoot}/assets/style.css`, 'body { color: #111; }');
-        php.writeFile(
-          `${documentRoot}/index.php`,
-          `<?php
-          $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
-          if ($path === '/about' || $path === '/about/') {
-              header('Content-Type: text/html; charset=utf-8');
-              echo '<!doctype html><html><head><link rel="stylesheet" href="${url}/assets/style.css"></head><body><h1>About</h1><a href="/">Home</a></body></html>';
-              return;
-          }
-          if (str_starts_with($path, '/admin')) {
-              header('Content-Type: text/html; charset=utf-8');
-              echo '<h1>Admin Area</h1>';
-              return;
-          }
-          header('Content-Type: text/html; charset=utf-8');
-          echo '<!doctype html><html><head><link rel="stylesheet" href="/assets/style.css"></head><body><h1>Home</h1><a href="/about">About</a><a href="/admin/">Admin</a></body></html>';
-          `
-        );
-      },
-      getFileNotFoundAction() {
-        return { type: 'internal-redirect', uri: '/index.php' };
-      },
-    };
 
     try {
       // 1. Headless publishStatic()
