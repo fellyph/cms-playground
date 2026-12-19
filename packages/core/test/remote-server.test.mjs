@@ -84,6 +84,36 @@ function createSqliteTestAdapter() {
 }
 
 describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacefast static publish', () => {
+  it('keeps the temporary site when sync on exit conflicts and makes close idempotent', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-recover-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const adapter = createSqliteTestAdapter();
+    const instance = await startPlayground({ adapter, remoteMount, quiet: true, syncOnExit: true });
+    instance.php.writeFile('/var/www/html/data/unsynced.txt', 'local edit');
+
+    const writer = join(root, 'writer');
+    mkdirSync(join(writer, 'data'), { recursive: true });
+    writeFileSync(join(writer, 'data/unsynced.txt'), 'remote edit');
+    await syncRemoteSite({ adapter, remoteMount, site: writer });
+
+    let recoveryPath;
+    await assert.rejects(instance.close(), (error) => {
+      assert.equal(error.code, 'remote_conflict');
+      assert.equal(error.exitCode, 30);
+      recoveryPath = error.recoveryPath;
+      assert.ok(recoveryPath);
+      t.after(() => rmSync(recoveryPath, { recursive: true, force: true }));
+      return true;
+    });
+    await assert.rejects(instance.close(), { code: 'remote_conflict', recoveryPath });
+    assert.equal(readFileSync(join(recoveryPath, 'data/unsynced.txt'), 'utf8'), 'local edit');
+    await assert.rejects(fetch(instance.url));
+    const reader = join(root, 'reader');
+    await syncRemoteSite({ adapter, site: reader, direction: 'pull', remoteMount });
+    assert.equal(readFileSync(join(reader, 'data/unsynced.txt'), 'utf8'), 'remote edit');
+  });
+
   it('keeps unsynced edits on startup and aborts conflicting pulls before applying other files', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'cms-pg-reopen-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));

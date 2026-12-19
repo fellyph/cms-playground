@@ -698,6 +698,51 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
     }
   });
 
+  for (const mode of ['--quiet', '--json']) {
+    it(`reports a failed --sync-on-exit in ${mode} mode and preserves local edits`, {
+      skip: process.platform === 'win32' && 'Windows terminates a child on SIGTERM without running JS handlers',
+    }, async (t) => {
+      const tmp = createTempDir('e2e-shutdown-');
+      t.after(tmp.cleanup);
+      const site = join(tmp.dir, 'site');
+      const ready = join(tmp.dir, 'ready.json');
+      const mount = `--remote-mount=${pathToFileURL(join(tmp.dir, 'store')).href}`;
+      mkdirSync(site);
+      createMockWordPressSite(site);
+      const child = spawn(process.execPath, [
+        CLI_BIN, 'start', '--wp', `--site=${site}`, '--port=0', mount,
+        '--sync-on-exit', `--ready-file=${ready}`, mode,
+      ], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      const exited = new Promise((resolve) => child.once('close', resolve));
+      t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+      const deadline = Date.now() + 15000;
+      while (!existsSync(ready) && child.exitCode === null && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(existsSync(ready), stderr);
+      writeFileSync(join(site, 'wp-config.php'), 'unsynced edit');
+      const writer = join(tmp.dir, 'writer');
+      mkdirSync(writer);
+      writeFileSync(join(writer, 'wp-config.php'), 'remote edit');
+      const push = await runCliProcess(['sync', '--wp', `--site=${writer}`, mount, '--direction=push']);
+      assert.equal(push.exitCode, 0, push.stderr);
+      child.kill('SIGTERM');
+      assert.equal(await exited, 30, stderr);
+      if (mode === '--json') {
+        const { error } = JSON.parse(stderr);
+        assert.equal(error.code, 'remote_conflict');
+        assert.equal(error.recoveryPath, site);
+      } else {
+        assert.ok(stderr.includes(site), stderr);
+      }
+      assert.equal(readFileSync(join(site, 'wp-config.php'), 'utf8'), 'unsynced edit');
+      assert.equal(existsSync(join(site, '.cms-playground.lock')), false);
+      assert.equal(existsSync(ready), false);
+    });
+  }
+
   it('supports --port=0 with atomic --ready-file=<path> receipt and removes ready file on shutdown', async () => {
     const tmp = createTempDir('e2e-ready-file-');
     try {

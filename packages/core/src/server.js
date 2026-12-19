@@ -15,7 +15,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { loadBlueprint, runBlueprint, validateBlueprintSteps } from './blueprints.js';
 import { getCacheDir } from './cache.js';
-import { EXIT_CODES, PlaygroundError } from './errors.js';
+import { EXIT_CODES, PlaygroundError, classifyError } from './errors.js';
 import { createOverlayFsMountHandler, removeDirForce } from './overlay-fs.js';
 import {
   commitPreparedSite,
@@ -359,7 +359,7 @@ async function bootSite({
   let rootHostDir = absSite ?? stageDir ?? null;
   let rootMountHandler = null;
 
-  const releaseAll = () => {
+  const releaseAll = ({ keepRemoteSite = false } = {}) => {
     siteLock?.release();
     if (upperDir) {
       const dirToClean = upperDir;
@@ -376,7 +376,7 @@ async function bootSite({
       ephemeralRootDir = null;
       removeDirForce(dirToClean);
     }
-    if (remoteTempDir) {
+    if (remoteTempDir && !keepRemoteSite) {
       const dirToClean = remoteTempDir;
       remoteTempDir = null;
       removeDirForce(dirToClean);
@@ -1504,6 +1504,46 @@ export async function startPlayground({
       });
     };
 
+    let closePromise;
+    async function shutdown() {
+      isClosing = true;
+      let keepRemoteSite = false;
+      try {
+        if (server) await closeHttpServer(server);
+        if (workerPool) await workerPool.close();
+        await serialized(() => {});
+        if (syncOnExit && booted.remoteSession) {
+          statusLog('Auto-syncing remote state on exit...');
+          try {
+            await booted.remoteSession.push({ message: 'Auto-sync on exit' });
+          } catch (error) {
+            keepRemoteSite = true;
+            const failure = classifyError(error);
+            const recoveryPath = booted.rootHostDir;
+            throw new PlaygroundError(
+              `Sync on exit failed. ${failure.message} Unsynced site kept at ${recoveryPath}`,
+              {
+                code: failure.code,
+                exitCode: failure.exitCode,
+                retryable: failure.retryable,
+                recoveryPath,
+                suggestions: [
+                  'Copy the site to a permanent directory before retrying sync with --site=<copy>.',
+                  ...failure.suggestions,
+                ],
+                cause: failure,
+              }
+            );
+          }
+        }
+      } finally {
+        try {
+          php.exit();
+        } catch {}
+        booted.releaseSiteLock({ keepRemoteSite });
+      }
+    }
+
     const landingPage = loadedBlueprint?.blueprint?.landingPage ?? adapter.adminPath ?? '/';
 
     return {
@@ -1527,27 +1567,8 @@ export async function startPlayground({
       dispatch,
       runCli,
       publish: triggerPublish,
-      close: async () => {
-        isClosing = true;
-        if (server) {
-          await closeHttpServer(server);
-        }
-        if (workerPool) {
-          await workerPool.close();
-        }
-        await serialized(() => {}).catch(() => {});
-        if (syncOnExit && booted.remoteSession) {
-          try {
-            statusLog('Auto-syncing remote state on exit...');
-            await booted.remoteSession.push({ message: 'Auto-sync on exit' });
-          } catch (error) {
-            statusLog(`Auto-sync on exit failed: ${error?.message ?? error}`);
-          }
-        }
-        try {
-          php.exit();
-        } catch {}
-        booted.releaseSiteLock?.();
+      close() {
+        return closePromise ??= shutdown();
       },
     };
   } catch (error) {

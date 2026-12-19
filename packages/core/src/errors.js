@@ -39,6 +39,7 @@ export class PlaygroundError extends Error {
       exitCode = EXIT_CODES.UNKNOWN,
       retryable = false,
       recovery = null,
+      recoveryPath = undefined,
       suggestions = [],
       pointer = undefined,
       cause = undefined,
@@ -50,6 +51,7 @@ export class PlaygroundError extends Error {
     this.exitCode = exitCode;
     this.retryable = Boolean(retryable);
     this.recovery = recovery ?? null;
+    if (recoveryPath !== undefined) this.recoveryPath = recoveryPath;
     this.suggestions = Array.isArray(suggestions) ? [...suggestions] : [];
     if (pointer !== undefined) {
       this.pointer = pointer;
@@ -149,6 +151,10 @@ export function toErrorPayload(error, context = {}) {
     recovery: classified.recovery,
     suggestions: classified.suggestions,
   };
+
+  if (classified.recoveryPath !== undefined) {
+    body.recoveryPath = classified.recoveryPath;
+  }
 
   if (classified.pointer !== undefined) {
     body.pointer = classified.pointer;
