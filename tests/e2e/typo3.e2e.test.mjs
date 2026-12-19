@@ -2,12 +2,19 @@
 // Downloads and caches the official TYPO3 zip and sets up SQLite.
 
 import assert from 'node:assert/strict';
+import { checkRemoteRestore } from './remote-restore.mjs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir, getFreePort, startCliServer } from './helpers.mjs';
 
 describe('TYPO3 live E2E', () => {
+  it('restores saved content on a new port from a remote mount', async () => {
+    await checkRemoteRestore('typo3', {
+      step: 'createStarterSite', header: 'Saved headline', bodytext: 'Saved body',
+    });
+  });
+
   it('boots real TYPO3 on SQLite, serves /typo3 backend login, accepts generated credentials, and exits cleanly', async () => {
     const port = await getFreePort();
     const server = await startCliServer(['--typo3', `--port=${port}`], {

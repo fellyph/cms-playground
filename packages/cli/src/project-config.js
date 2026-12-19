@@ -18,9 +18,30 @@ const ALLOWED_KEYS = new Set([
   'autoMount',
   'mounts',
   'mountsBeforeInstall',
+  'remoteMount',
+  'remoteBranch',
+  'publishTarget',
+  'publishSpace',
+  'publishTeam',
+  'publishAccess',
 ]);
 
-const STRING_FIELDS = ['cms', 'version', 'php', 'blueprint', 'site', 'host'];
+const STRING_FIELDS = [
+  'cms',
+  'version',
+  'php',
+  'blueprint',
+  'site',
+  'host',
+  'remoteMount',
+  'remoteBranch',
+  'publishTarget',
+  'publishSpace',
+  'publishTeam',
+  'publishAccess',
+];
+
+const PUBLISH_ACCESS_LEVELS = Object.freeze(['private', 'team', 'public']);
 
 /**
  * Walks up from `startDir` toward the filesystem root looking for `.cms-playground.json`.
@@ -83,6 +104,18 @@ export function validateProjectConfig(raw, filePath = PROJECT_CONFIG_FILENAME) {
         }
       );
     }
+  }
+
+  if (raw.publishAccess !== undefined && !PUBLISH_ACCESS_LEVELS.includes(raw.publishAccess)) {
+    throw new PlaygroundError(
+      `Invalid ${PROJECT_CONFIG_FILENAME} (${filePath}): "publishAccess" must be one of: ${PUBLISH_ACCESS_LEVELS.join(', ')}.`,
+      {
+        code: 'invalid_project_config',
+        exitCode: EXIT_CODES.VALIDATION,
+        pointer: formatJsonPointer('publishAccess'),
+        suggestions: [`Use one of: ${PUBLISH_ACCESS_LEVELS.join(', ')}`],
+      }
+    );
   }
 
   if (raw.port !== undefined) {

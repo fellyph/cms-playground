@@ -28,6 +28,7 @@
     "./adapter": "./src/adapter.js",
     "./cache": "./src/cache.js",
     "./errors": "./src/errors.js",
+    "./remote": "./src/remote/index.js",
     "./runtime": "./src/runtime.js",
     "./server": "./src/server.js"
   },

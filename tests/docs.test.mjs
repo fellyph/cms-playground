@@ -63,7 +63,7 @@ describe('Documentation verification', () => {
   });
 
   it('all CLI example commands in README.md and docs/*.md parse cleanly with parseCliArgs()', () => {
-    const validCommands = new Set(['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'cli', 'fetch', 'list', 'setup', 'agents', 'cache', 'docs', 'doctor', 'map', 'mcp']);
+    const validCommands = new Set(['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'sync', 'cli', 'fetch', 'list', 'setup', 'agents', 'cache', 'docs', 'doctor', 'map', 'mcp']);
     let checked = 0;
 
     for (const file of DOC_FILES) {

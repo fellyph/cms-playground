@@ -114,6 +114,20 @@ const blueprintStepSchemas = Object.freeze({
   }),
 });
 
+function updateSiteUrl(php, documentRoot, url, preparedUrl) {
+  if (url !== preparedUrl) {
+    const configPath = `${documentRoot}/wp-config.php`;
+    if (php.fileExists(configPath)) {
+      let wpConfig = php.readFileAsText(configPath);
+      const urlLit = phpSingleQuote(url);
+      wpConfig = wpConfig
+        .replace(/define\(\s*['"]WP_HOME['"]\s*,\s*[^)]+\);/, () => `define('WP_HOME', ${urlLit});`)
+        .replace(/define\(\s*['"]WP_SITEURL['"]\s*,\s*[^)]+\);/, () => `define('WP_SITEURL', ${urlLit});`);
+      php.writeFile(configPath, wpConfig);
+    }
+  }
+}
+
 export const wordpressAdapter = {
   name: 'wp',
   label: 'WordPress',
@@ -122,6 +136,7 @@ export const wordpressAdapter = {
   supportedPhp: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5'],
   defaultVersion: 'latest',
   adminPath: '/wp-admin/',
+  statePaths: ['wp-content/database', 'wp-content/uploads', 'wp-config.php'],
   staticExport: {
     exclude: [
       '/wp-admin',
@@ -155,17 +170,7 @@ export const wordpressAdapter = {
   },
 
   async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
-    if (url !== preparedUrl) {
-      const configPath = `${documentRoot}/wp-config.php`;
-      if (php.fileExists(configPath)) {
-        let wpConfig = php.readFileAsText(configPath);
-        const urlLit = phpSingleQuote(url);
-        wpConfig = wpConfig
-          .replace(/define\(\s*['"]WP_HOME['"]\s*,\s*[^)]+\);/, () => `define('WP_HOME', ${urlLit});`)
-          .replace(/define\(\s*['"]WP_SITEURL['"]\s*,\s*[^)]+\);/, () => `define('WP_SITEURL', ${urlLit});`);
-        php.writeFile(configPath, wpConfig);
-      }
-    }
+    updateSiteUrl(php, documentRoot, url, preparedUrl);
 
     if (!preparedCredentials?.password) {
       const dbPath = `${documentRoot}/wp-content/database/.ht.sqlite`;
@@ -209,7 +214,11 @@ export const wordpressAdapter = {
     };
   },
 
-  async configure({ php, documentRoot, url, password, site, bundle, log }) {
+  async configure({ php, documentRoot, url, password, site, remote, bundle, log }) {
+    if (site && remote) {
+      updateSiteUrl(php, documentRoot, url);
+    }
+
     // Move extracted /tmp/wp-extract/wordpress/* into documentRoot for fresh sites.
     if (!site && php.fileExists('/tmp/wp-extract/wordpress')) {
       await runPhpCode(

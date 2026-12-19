@@ -2,12 +2,19 @@
 // Downloads and caches official WordPress + sqlite-database-integration.
 
 import assert from 'node:assert/strict';
+import { checkRemoteRestore } from './remote-restore.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir, getFreePort, startCliServer } from './helpers.mjs';
 
 describe('WordPress live E2E', () => {
+  it('restores saved content on a new port from a remote mount', async () => {
+    await checkRemoteRestore('wp', {
+      step: 'setSiteOption', option: 'blogname', value: 'Saved headline',
+    });
+  });
+
   it('boots real WordPress on SQLite, serves frontend and /wp-login.php, and exits cleanly', async () => {
     const port = await getFreePort();
     const server = await startCliServer(['--wp', `--port=${port}`], {

@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
+  DEFAULT_CMS_STATE_PATHS,
   DOCUMENT_ROOT,
   extractSetCookies,
   fetchCachedBytes,
@@ -62,13 +63,35 @@ export function ensureTypo3Password(password) {
   return out;
 }
 
-function typo3DbSnippet(rootExpr) {
+const settingsFiles = ['typo3conf/system/settings.php', 'config/system/settings.php'];
+
+function typo3StatePaths(siteDir) {
+  const settings = settingsFiles.map((file) => join(siteDir, file)).find(existsSync);
+  if (!settings) return [...DEFAULT_CMS_STATE_PATHS.typo3];
+
+  // Standalone sync has no PHP runtime. Read the literal Default connection
+  // written by TYPO3 setup without executing a site's PHP on the host.
+  const source = readFileSync(settings, 'utf8');
+  const match = /['"]Default['"]\s*=>\s*(?:array\s*\(|\[)[^\])]*?['"]path['"]\s*=>\s*['"]([^'"]+)['"]/.exec(source);
+  if (!match) {
+    throw new Error('Cannot read the TYPO3 SQLite path from settings.php. Sync from the running site instead.');
+  }
+  return databaseStatePaths(match[1]);
+}
+
+function databaseStatePaths(path) {
+  const paths = DEFAULT_CMS_STATE_PATHS.typo3;
+  const database = path.startsWith(DOCUMENT_ROOT + '/') ? path.slice(DOCUMENT_ROOT.length + 1) : path;
+  if (!database || database.startsWith('/') || database.includes('\\') || database.split('/').includes('..')) {
+    throw new Error('The TYPO3 database must be inside the site directory.');
+  }
+  return [...paths.filter((path) => path !== 'var/sqlite'), database, database + '-wal'];
+}
+
+function typo3DbPathSnippet(rootExpr) {
   return `
     $root = ${rootExpr};
-    $candidates = [
-        $root . '/typo3conf/system/settings.php',
-        $root . '/config/system/settings.php',
-    ];
+    $candidates = [${settingsFiles.map((file) => `$root . '/${file}'`).join(', ')}];
     $settingsFile = null;
     foreach ($candidates as $candidate) {
         if (file_exists($candidate)) {
@@ -84,6 +107,12 @@ function typo3DbSnippet(rootExpr) {
     if (!is_string($dbPath) || $dbPath === '') {
         throw new RuntimeException('TYPO3 SQLite database path not configured in settings.php');
     }
+  `;
+}
+
+function typo3DbSnippet(rootExpr) {
+  return `
+    ${typo3DbPathSnippet(rootExpr)}
     $db = new PDO('sqlite:' . $dbPath);
     $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
   `;
@@ -375,6 +404,8 @@ export const typo3Adapter = {
   defaultVersion: '13',
   adminPath: '/typo3',
   warmupPath: '/typo3/login',
+  statePaths: DEFAULT_CMS_STATE_PATHS.typo3,
+  resolveStatePaths: typo3StatePaths,
   staticExport: {
     exclude: ['/typo3'],
   },
@@ -478,7 +509,7 @@ export const typo3Adapter = {
     };
   },
 
-  async configure({ php, documentRoot, url, password, site, log }) {
+  async configure({ php, documentRoot, url, password, site, remote, log }) {
     if (!site && php.fileExists('/tmp/typo3-extract')) {
       await moveDirectoryContents(php, '/tmp/typo3-extract', documentRoot, { unwrapSingleDir: true });
     }
@@ -601,9 +632,28 @@ export const typo3Adapter = {
       `);
     }
 
+    let remoteStatePaths;
+    if (remote) {
+      const result = await runPhpCode(php, `
+        ${typo3DbPathSnippet(phpSingleQuote(documentRoot))}
+        echo $dbPath;
+      `);
+      remoteStatePaths = databaseStatePaths(result.text.trim());
+
+      // Keep the generated local site portable across restarts and port changes.
+      for (const root of ['typo3conf', 'config']) {
+        const path = `${documentRoot}/${root}/sites/main/config.yaml`;
+        if (!php.fileExists(path)) continue;
+        const config = php.readFileAsText(path);
+        const portable = config.replace(/^base: ['"]?http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/?['"]?$/m, "base: '/'");
+        if (portable !== config) php.writeFile(path, portable);
+      }
+    }
+
     return {
       username: 'admin',
       password: effectivePassword,
+      remoteStatePaths,
     };
   },
 

@@ -20,9 +20,19 @@ const BUILTIN_ADAPTER_FALLBACKS = Object.freeze([
   { name: 'kirby', aliases: ['kirby'], label: 'Kirby', defaultVersion: '5.6.4', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4', '8.5'], adminPath: '/panel', cliEntrypoint: null },
 ]);
 
+const REMOTE_MOUNT_FLAGS = Object.freeze([
+  { name: '--remote-mount', aliases: ['--remote'], value: '<uri>', description: 'Mount a remote site repository or Spacefast source URI' },
+  { name: '--remote-branch', value: '<branch>', description: 'Branch to use for remote mount, publish, or sync' },
+  { name: '--sync-on-exit', value: null, description: 'Automatically push local changes to the remote mount on exit' },
+]);
+
 const STATIC_PUBLISH_FLAGS = Object.freeze([
   { name: '--base-url', value: '<url>', description: 'Canonical production base URL for static export (default: relative paths)' },
-  { name: '--target', value: '<name>', description: 'Static publish target (default: local)' },
+  { name: '--target', value: '<name>', description: 'Static publish target (default: local, e.g. spacefast)' },
+  { name: '--space', value: '<name|id>', description: 'Target Spacefast space slug or ID for remote static publishing' },
+  { name: '--team', value: '<name|id>', description: 'Target Spacefast team slug or ID for remote static publishing' },
+  { name: '--access', value: '<level>', description: 'Access level for remote static publish: private, team, public' },
+  { name: '--message', value: '<text>', description: 'Commit or deployment message for remote publish/sync' },
   { name: '--clean', value: null, description: 'Remove stale files from previous static publish manifest' },
   { name: '--fail-on-error', value: null, description: 'Exit non-zero if static crawl encounters broken internal links' },
   { name: '--max-pages', value: '<number>', description: 'Maximum HTML pages to crawl during static export (default: 500)' },
@@ -73,6 +83,7 @@ export function buildCliMap() {
         { name: '--open', value: null, description: 'Open the site or auto-login URL in your default browser' },
         { name: '--dry-run', value: null, description: 'Validate --auto-mount and --blueprint without booting PHP-WASM' },
         { name: '--publish-static', value: '[dir]', description: 'Enable static publishing on start via /__publish (default dir: ./dist)' },
+        ...REMOTE_MOUNT_FLAGS,
         ...STATIC_PUBLISH_FLAGS,
         ...GLOBAL_FLAGS,
       ],
@@ -108,8 +119,25 @@ export function buildCliMap() {
       flags: [
         ...cmsFlags,
         { name: '--output', value: '<path>', description: 'Output directory for publish-static (default: ./dist)' },
+        { name: '--dry-run', value: null, description: 'Preview remote static publish without uploading' },
+        ...REMOTE_MOUNT_FLAGS.filter((f) => f.name !== '--sync-on-exit'),
         ...STATIC_PUBLISH_FLAGS,
         ...SHARED_CMS_RUNTIME_FLAGS,
+        ...GLOBAL_FLAGS,
+      ],
+    },
+    {
+      id: 'sync',
+      usage: 'cms-playground sync --<cms>[=<version>] --remote-mount=<uri> [options]',
+      description: 'Synchronize a local CMS site directory with a remote mount (push, pull, or status)',
+      flags: [
+        ...cmsFlags,
+        ...REMOTE_MOUNT_FLAGS.filter((f) => f.name !== '--sync-on-exit'),
+        { name: '--site', value: '<dir>', description: 'Local site directory to synchronize' },
+        { name: '--direction', value: '<mode>', description: 'Sync direction: push, pull, or status (default: push)' },
+        { name: '--force', value: null, description: 'Force overwrite conflicting remote or local changes' },
+        { name: '--dry-run', value: null, description: 'Preview planned sync operations without applying changes' },
+        { name: '--message', value: '<text>', description: 'Commit message for sync push' },
         ...GLOBAL_FLAGS,
       ],
     },
@@ -280,6 +308,10 @@ export function buildCliPaths(map = buildCliMap()) {
 
   for (const adapter of map.adapters) {
     paths.push(`cms-playground publish-static --${adapter.name}`);
+  }
+
+  for (const adapter of map.adapters) {
+    paths.push(`cms-playground sync --${adapter.name} --remote-mount=<uri>`);
   }
 
   for (const adapter of map.adapters) {

@@ -38,7 +38,7 @@ export async function exportStaticSite({
     ...(adapter?.adminPath && adapter.adminPath !== '/' ? [adapter.adminPath] : []),
     ...(adapter?.staticExport?.exclude ?? []),
   ];
-  const combinedExclude = Array.from(new Set(['/__publish', ...adapterExcludes, ...exclude]));
+  const combinedExclude = Array.from(new Set(['/__publish', '/__sync', ...adapterExcludes, ...exclude]));
 
   const adapterSeeds = [
     ...(adapter?.staticExport?.seeds ?? []),
@@ -144,6 +144,7 @@ export {
   localPublisher,
   registerPublisher,
 } from './publisher.js';
+export { spacefastPublisher } from './spacefast-publisher.js';
 export {
   isCssContentType,
   isHtmlContentType,

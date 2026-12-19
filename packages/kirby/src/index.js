@@ -98,6 +98,33 @@ const blueprintSteps = {
   },
 };
 
+async function updateSiteUrl(php, documentRoot, url, preparedUrl) {
+  const cleanUrl = url.replace(/\/+$/, '');
+  const cleanPrepared = (preparedUrl ?? '').replace(/\/+$/, '');
+
+  if (cleanUrl !== cleanPrepared) {
+    const configPath = `${documentRoot}/site/config/config.php`;
+    if (php.fileExists(configPath)) {
+      const current = php.readFileAsText(configPath);
+      const urlLit = phpSingleQuote(cleanUrl);
+      if (/'url'\s*=>\s*'[^']*'/.test(current)) {
+        php.writeFile(configPath, current.replace(/'url'\s*=>\s*'[^']*'/, () => `'url' => ${urlLit}`));
+      } else {
+        await runPhpCode(
+          php,
+          `
+          $configFile = ${phpSingleQuote(configPath)};
+          $config = require $configFile;
+          if (!is_array($config)) { $config = []; }
+          $config['url'] = ${urlLit};
+          file_put_contents($configFile, "<?php\\nreturn " . var_export($config, true) . ";\\n");
+          `
+        );
+      }
+    }
+  }
+}
+
 export const kirbyAdapter = {
   name: 'kirby',
   label: 'Kirby',
@@ -107,6 +134,7 @@ export const kirbyAdapter = {
   phpExtensions: ['intl'],
   defaultVersion: 'latest',
   adminPath: '/panel',
+  statePaths: ['content', 'site/accounts', 'site/config'],
   staticExport: {
     exclude: ['/panel', '/api'],
   },
@@ -140,30 +168,7 @@ export const kirbyAdapter = {
   },
 
   async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
-    const cleanUrl = url.replace(/\/+$/, '');
-    const cleanPrepared = (preparedUrl ?? '').replace(/\/+$/, '');
-
-    if (cleanUrl !== cleanPrepared) {
-      const configPath = `${documentRoot}/site/config/config.php`;
-      if (php.fileExists(configPath)) {
-        const current = php.readFileAsText(configPath);
-        const urlLit = phpSingleQuote(cleanUrl);
-        if (/'url'\s*=>\s*'[^']*'/.test(current)) {
-          php.writeFile(configPath, current.replace(/'url'\s*=>\s*'[^']*'/, () => `'url' => ${urlLit}`));
-        } else {
-          await runPhpCode(
-            php,
-            `
-            $configFile = ${phpSingleQuote(configPath)};
-            $config = require $configFile;
-            if (!is_array($config)) { $config = []; }
-            $config['url'] = ${urlLit};
-            file_put_contents($configFile, "<?php\\nreturn " . var_export($config, true) . ";\\n");
-            `
-          );
-        }
-      }
-    }
+    await updateSiteUrl(php, documentRoot, url, preparedUrl);
 
     if (!preparedCredentials?.password) {
       await runPhpCode(
@@ -196,7 +201,11 @@ export const kirbyAdapter = {
     };
   },
 
-  async configure({ php, documentRoot, url, password, site, log }) {
+  async configure({ php, documentRoot, url, password, site, remote, log }) {
+    if (site && remote) {
+      await updateSiteUrl(php, documentRoot, url);
+    }
+
     if (!site && php.fileExists('/tmp/kirby-extract')) {
       await moveDirectoryContents(php, '/tmp/kirby-extract', documentRoot, { unwrapSingleDir: true });
     }

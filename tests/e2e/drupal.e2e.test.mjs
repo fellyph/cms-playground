@@ -2,12 +2,19 @@
 // Downloads and caches the official Drupal zip and installs on SQLite.
 
 import assert from 'node:assert/strict';
+import { checkRemoteRestore } from './remote-restore.mjs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir, getFreePort, startCliServer } from './helpers.mjs';
 
 describe('Drupal live E2E', () => {
+  it('restores saved content on a new port from a remote mount', async () => {
+    await checkRemoteRestore('drupal', {
+      step: 'createNode', title: 'Saved headline', body: 'Saved body', setFrontPage: true,
+    });
+  });
+
   it('boots real Drupal on SQLite with Claro admin theme, toolbar, /node frontpage, and exits cleanly', async () => {
     const port = await getFreePort();
     const server = await startCliServer(['--drupal', `--port=${port}`], {

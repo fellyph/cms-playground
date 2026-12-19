@@ -228,7 +228,9 @@ export async function packZip(php, sourceDir = DOCUMENT_ROOT) {
  * Moves all files and subdirectories from srcDir into dstDir inside PHP's virtual filesystem.
  * If srcDir contains a single top-level directory and unwrapSingleDir is true, moves that directory's contents.
  */
-export async function moveDirectoryContents(php, srcDir, dstDir = DOCUMENT_ROOT, { unwrapSingleDir = false } = {}) {
+export async function moveDirectoryContents(php, srcDir, dstDir = DOCUMENT_ROOT, {
+  unwrapSingleDir = false, skipExisting = false, exclude = [],
+} = {}) {
   await runPhpCode(
     php,
     `
@@ -244,12 +246,22 @@ export async function moveDirectoryContents(php, srcDir, dstDir = DOCUMENT_ROOT,
         }
     }
     @mkdir($dst, 0777, true);
+    $exclude = json_decode(${phpSingleQuote(JSON.stringify(exclude))}, true);
     $it = new RecursiveIteratorIterator(
         new RecursiveDirectoryIterator($src, RecursiveDirectoryIterator::SKIP_DOTS),
         RecursiveIteratorIterator::SELF_FIRST
     );
     foreach ($it as $item) {
-        $target = $dst . '/' . $it->getSubPathName();
+        $relative = $it->getSubPathName();
+        foreach ($exclude as $path) {
+            if ($relative === $path || strpos($relative, $path . '/') === 0) {
+                continue 2;
+            }
+        }
+        $target = $dst . '/' . $relative;
+        if (${skipExisting ? 'true' : 'false'} && file_exists($target)) {
+            continue;
+        }
         if ($item->isDir()) {
             @mkdir($target, 0777, true);
         } else {

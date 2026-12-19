@@ -2,12 +2,19 @@
 // Downloads and caches the real Joomla SQLite bundle from joomla-projects/joomla-playground.
 
 import assert from 'node:assert/strict';
+import { checkRemoteRestore } from './remote-restore.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir, getFreePort, runCliProcess, startCliServer } from './helpers.mjs';
 
 describe('Joomla live E2E', () => {
+  it('restores saved content on a new port from a remote mount', async () => {
+    await checkRemoteRestore('joomla', {
+      step: 'createArticle', title: 'Saved headline', introtext: '<p>Saved headline</p>', featured: true,
+    });
+  });
+
   it('boots real Joomla over HTTP, serves frontend, administrator, and /media/* assets', async () => {
     const port = await getFreePort();
     const server = await startCliServer(['--joomla', `--port=${port}`], {

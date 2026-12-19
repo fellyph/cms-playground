@@ -1,3 +1,5 @@
+import { formatRemoteLocation, parseRemoteMountSpec } from '@cms-playground/core/remote';
+
 const ANSI_PATTERN = /\x1b\[[0-9;]*[a-zA-Z]/g;
 const HTTP_LOG_PATTERN = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)\s+(\d{3})\s+(.+)$/;
 const SPINNER_FRAMES = Object.freeze(['|', '/', '-', '\\']);
@@ -372,6 +374,8 @@ export function renderStartBanner({
   instance,
   durationMs = null,
   siteDir = null,
+  remoteMount = null,
+  syncUrl = null,
   color = false,
 }) {
   const brand = getCmsBrand(adapter);
@@ -414,6 +418,21 @@ export function renderStartBanner({
   if (instance.publishUrl) {
     lines.push(
       `  ${palette.dim('Publish:')} ${palette.bold('POST')} ${palette.cyan(instance.publishUrl)} ${palette.dim('->')} ${instance.publishOutputDir}`
+    );
+  }
+
+  const effectiveRemoteMount = remoteMount ?? instance.remoteMount ?? null;
+  if (effectiveRemoteMount) {
+    const remoteLabel = typeof effectiveRemoteMount === 'string'
+      ? formatRemoteLocation(parseRemoteMountSpec(effectiveRemoteMount))
+      : effectiveRemoteMount.location.formatted;
+    lines.push(`  ${palette.dim('Remote:')}  ${remoteLabel}`);
+  }
+
+  const effectiveSyncUrl = syncUrl ?? instance.syncUrl ?? null;
+  if (effectiveSyncUrl) {
+    lines.push(
+      `  ${palette.dim('Sync URL:')} ${palette.underline(palette.cyan(effectiveSyncUrl))}`
     );
   }
 

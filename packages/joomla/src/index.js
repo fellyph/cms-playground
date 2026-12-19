@@ -401,6 +401,7 @@ export const joomlaAdapter = {
   supportedPhp: ['8.3', '8.4', '8.5'],
   defaultVersion: 'latest',
   adminPath: '/administrator/',
+  statePaths: ['data', 'images', 'configuration.php'],
   staticExport: {
     exclude: ['/administrator', '/api', '/component/users', '/component/mailto', '/component/finder'],
   },

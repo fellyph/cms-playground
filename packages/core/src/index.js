@@ -54,6 +54,7 @@ export {
   runBlueprintHeadless,
   runCmsCli,
   startPlayground,
+  syncRemoteSite,
 } from './server.js';
 export { createWorkerPool, resolveWorkerCount } from './worker-pool.js';
 export {
@@ -72,4 +73,34 @@ export {
   rewriteHtml,
   rewriteUrl,
   rewriteXml,
+  spacefastPublisher,
 } from './static/index.js';
+export {
+  DEFAULT_CMS_STATE_PATHS,
+  REMOTE_META_FILENAME,
+  STATE_MANIFEST_FILENAME,
+  appendSfCommonFlags,
+  buildStateManifest,
+  checkpointSqliteDatabases,
+  computeStateDiff,
+  computeStateRevision,
+  copyStateFiles,
+  createRemoteSyncSession,
+  fileProvider,
+  formatRemoteLocation,
+  getRemoteProvider,
+  listRemoteProviders,
+  parseRemoteMountSpec,
+  parseSpacefastReceipt,
+  registerRemoteProvider,
+  removeDeletedStateFiles,
+  resolveAdapterStatePaths,
+  resolveRemoteProvider,
+  resolveSafePath,
+  runSfCommand,
+  scanStateDirectory,
+  sha256File,
+  spacefastProvider,
+  unregisterRemoteProvider,
+  writeFileAtomic,
+} from './remote/index.js';

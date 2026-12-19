@@ -9,6 +9,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import {
   CLI_BIN,
   createMockJoomlaSite,
@@ -623,9 +624,12 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
     const tmp = createTempDir('e2e-start-json-');
     try {
       createMockWordPressSite(tmp.dir);
+      const readyFile = join(tmp.dir, 'ready.json');
+      const remote = pathToFileURL(join(tmp.dir, 'remote')).href;
+      const mount = `--remote-mount=${remote}?claimToken=marker-one&claim-token=marker-two&token=marker-three#dev`;
       const child = spawn(
         process.execPath,
-        [CLI_BIN, 'start', '--wp', `--site=${tmp.dir}`, '--port=0', '--json'],
+        [CLI_BIN, 'start', '--wp', `--site=${tmp.dir}`, '--port=0', '--json', mount, `--ready-file=${readyFile}`],
         { stdio: ['ignore', 'pipe', 'pipe'] }
       );
 
@@ -669,6 +673,12 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
         assert.ok(typeof receipt.data.password === 'string' && receipt.data.password.length > 0);
         assert.equal(receipt.data.pid, child.pid);
         assert.ok(Array.isArray(receipt.data.mounts));
+        const status = await (await fetch(receipt.data.syncUrl)).text();
+        const ready = readFileSync(readyFile, 'utf8');
+        assert.equal(receipt.data.remoteMount.location.branch, 'dev');
+        assert.deepEqual(JSON.parse(ready).remoteMount, receipt.data.remoteMount);
+        assert.equal(JSON.parse(status).location.branch, 'dev');
+        assert.doesNotMatch(stdout + stderr + ready + status, /marker-/);
 
         const res = await fetch(`${receipt.data.url}/`);
         assert.equal(res.status, 200);
@@ -679,6 +689,10 @@ describe('CLI E2E: --json receipts, agent mode, --cwd, and classified exit codes
         const exit = await exitPromise;
         assertStoppedCleanly(exit, 'SIGTERM');
       }
+      const sync = await runCliProcess(['sync', '--wp', `--site=${tmp.dir}`, mount, '--direction=push']);
+      assert.equal(sync.exitCode, 0, sync.stderr);
+      assert.match(sync.stdout, /remote#dev/);
+      assert.doesNotMatch(sync.stdout + sync.stderr, /marker-/);
     } finally {
       tmp.cleanup();
     }

@@ -230,6 +230,7 @@ export const drupalAdapter = {
   phpExtensions: ['intl'],
   defaultVersion: 'latest',
   adminPath: '/user/login',
+  statePaths: ['sites/default/files', 'sites/default/settings.php'],
   staticExport: {
     exclude: ['/user', '/admin', '/core/install.php', '/node/add', '/batch'],
   },
