@@ -6,34 +6,19 @@ import { dirname, resolve } from 'node:path';
 import { getAdapter, listAdapters } from '@cms-playground/core/adapter';
 import { resolveCacheRoot } from '@cms-playground/core/cache';
 import { loadPhpWasm } from '@cms-playground/core/runtime';
-
-const MIN_SUPPORTED_NODE_MAJOR = 22;
-const RECOMMENDED_NODE_MAJOR = 24;
-const RECOMMENDED_NODE_MINOR = 18;
+import satisfies from 'semver/functions/satisfies.js';
+import pkg from '../package.json' with { type: 'json' };
 
 function checkNodeVersion(nodeVersion) {
-  const clean = String(nodeVersion ?? '').replace(/^v/, '');
-  const [majorStr = '0', minorStr = '0'] = clean.split('.');
-  const major = Number.parseInt(majorStr, 10) || 0;
-  const minor = Number.parseInt(minorStr, 10) || 0;
-  const meetsRecommended =
-    major > RECOMMENDED_NODE_MAJOR ||
-    (major === RECOMMENDED_NODE_MAJOR && minor >= RECOMMENDED_NODE_MINOR);
-  const ok = major >= MIN_SUPPORTED_NODE_MAJOR;
+  const current = String(nodeVersion ?? '').replace(/^v/, '');
+  const minimum = pkg.engines.node;
+  const ok = satisfies(current, minimum);
 
   return {
     name: 'node',
     ok,
-    message: meetsRecommended
-      ? `Node.js ${clean} satisfies >=${RECOMMENDED_NODE_MAJOR}.${RECOMMENDED_NODE_MINOR}.0`
-      : ok
-        ? `Node.js ${clean} is supported (recommended >=${RECOMMENDED_NODE_MAJOR}.${RECOMMENDED_NODE_MINOR}.0)`
-        : `Node.js ${clean} is below minimum >=${MIN_SUPPORTED_NODE_MAJOR}.0.0 (recommended >=${RECOMMENDED_NODE_MAJOR}.${RECOMMENDED_NODE_MINOR}.0)`,
-    details: {
-      current: clean,
-      minimum: `>=${MIN_SUPPORTED_NODE_MAJOR}.0.0`,
-      recommended: `>=${RECOMMENDED_NODE_MAJOR}.${RECOMMENDED_NODE_MINOR}.0`,
-    },
+    message: `Node.js ${current} ${ok ? 'satisfies' : 'does not satisfy'} ${minimum}`,
+    details: { current, minimum },
   };
 }
 

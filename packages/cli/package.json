@@ -38,6 +38,7 @@
     "@cms-playground/wordpress": "0.4.0",
     "@cms-playground/drupal": "0.4.0",
     "@cms-playground/typo3": "0.4.0",
-    "@cms-playground/kirby": "0.4.0"
+    "@cms-playground/kirby": "0.4.0",
+    "semver": "^7.8.6"
   }
 }
