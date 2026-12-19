@@ -1,6 +1,7 @@
 // Drupal adapter for @cms-playground.
 // Downloads official Drupal core zip and installs programmatically on SQLite inside PHP-WASM.
 
+import metadata from './metadata.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
@@ -17,8 +18,8 @@ import {
 const DRUPAL_VERSION_RE = /^(latest|default|[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9.]+)?)$/;
 
 export function validateDrupalVersion(version) {
-  if (!version || version === 'latest' || version === 'default') {
-    return 'latest';
+  if (!version || version === 'default') {
+    return metadata.defaultVersion;
   }
 
   const normalized = String(version).replace(/^v/i, '');
@@ -222,19 +223,12 @@ const blueprintSteps = {
 };
 
 export const drupalAdapter = {
-  name: 'drupal',
-  label: 'Drupal',
-  aliases: ['drupal'],
-  defaultPhp: '8.4',
-  supportedPhp: ['8.3', '8.4', '8.5'],
+  ...metadata,
   phpExtensions: ['intl'],
-  defaultVersion: 'latest',
-  adminPath: '/user/login',
   statePaths: ['sites/default/files', 'sites/default/settings.php'],
   staticExport: {
     exclude: ['/user', '/admin', '/core/install.php', '/node/add', '/batch'],
   },
-  cliEntrypoint: null,
   blueprintSteps,
   blueprintStepSchemas: {
     setSiteName: {

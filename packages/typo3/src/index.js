@@ -1,6 +1,7 @@
 // TYPO3 CMS adapter for @cms-playground.
 // Downloads official TYPO3 classic release zip and runs non-interactive SQLite setup inside PHP-WASM.
 
+import metadata from './metadata.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
@@ -395,21 +396,14 @@ const blueprintSteps = {
 };
 
 export const typo3Adapter = {
-  name: 'typo3',
-  label: 'TYPO3',
-  aliases: ['typo3'],
-  defaultPhp: '8.4',
-  supportedPhp: ['8.2', '8.3', '8.4'],
+  ...metadata,
   phpExtensions: ['intl'],
-  defaultVersion: '13',
-  adminPath: '/typo3',
   warmupPath: '/typo3/login',
   statePaths: DEFAULT_CMS_STATE_PATHS.typo3,
   resolveStatePaths: typo3StatePaths,
   staticExport: {
     exclude: ['/typo3'],
   },
-  cliEntrypoint: 'typo3/sysext/core/bin/typo3',
   blueprintSteps,
   blueprintStepSchemas: {
     setSiteName: {

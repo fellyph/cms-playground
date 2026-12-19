@@ -1,6 +1,7 @@
 // Kirby CMS adapter for @cms-playground.
 // Downloads official Kirby Starterkit (flat-file, zero DB) and creates a Panel admin account inside PHP-WASM.
 
+import metadata from './metadata.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
@@ -126,19 +127,12 @@ async function updateSiteUrl(php, documentRoot, url, preparedUrl) {
 }
 
 export const kirbyAdapter = {
-  name: 'kirby',
-  label: 'Kirby',
-  aliases: ['kirby'],
-  defaultPhp: '8.4',
-  supportedPhp: ['8.2', '8.3', '8.4', '8.5'],
+  ...metadata,
   phpExtensions: ['intl'],
-  defaultVersion: 'latest',
-  adminPath: '/panel',
   statePaths: ['content', 'site/accounts', 'site/config'],
   staticExport: {
     exclude: ['/panel', '/api'],
   },
-  cliEntrypoint: null,
   blueprintSteps,
   blueprintStepSchemas: {
     setSiteTitle: {

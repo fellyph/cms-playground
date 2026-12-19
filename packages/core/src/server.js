@@ -30,22 +30,14 @@ import {
   createRequestQueue,
   loadPhpWasm,
   mountDirectories,
-  moveDirectoryContents,
   packZip,
   randomPassword,
   runPhpCode,
-  unpackZip,
 } from './runtime.js';
 import { createRemoteSyncSession } from './remote/index.js';
+import { configureSite, installSiteFiles, restoreRemoteSite } from './site-setup.js';
+import { normalizePublishOptions, publishSite, resolvePublisherOrThrow } from './static/publish.js';
 import { createWorkerPool, resolveWorkerCount } from './worker-pool.js';
-
-let staticModulePromise = null;
-function loadStaticModule() {
-  if (!staticModulePromise) {
-    staticModulePromise = import('./static/index.js');
-  }
-  return staticModulePromise;
-}
 
 const SITE_LOCK_FILE = '.cms-playground.lock';
 const SITE_MARKER_FILE = '.cms-playground-site.json';
@@ -362,7 +354,6 @@ async function bootSite({
   let ephemeralRootDir = null;
   let remoteTempDir = null;
   let remoteSession = null;
-  let remotePullResult = null;
   let rootHostDir = absSite ?? stageDir ?? null;
   let rootMountHandler = null;
 
@@ -430,6 +421,7 @@ async function bootSite({
     ]);
     php = bootedPhp;
 
+    const setup = { php, adapter, version: effectiveVersion, log: statusLog, debugLog, mountsBeforeInstall };
     let bundle = null;
     let info = {};
 
@@ -477,25 +469,10 @@ async function bootSite({
         stagingDir = createPreparedStagingDir(cacheDirForPrepared);
         const unmountStaging = await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(stagingDir));
 
-        if (bundle.zipBytes) {
-          statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
-          await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
-        }
-
-        php.chdir(DOCUMENT_ROOT);
-        statusLog(`Configuring ${adapter.label}...`);
+        await installSiteFiles(setup, { bundle });
         const preparedUrl = 'http://127.0.0.1:8790';
         const preparedPassword = randomPassword();
-        const preparedInfo =
-          (await adapter.configure({
-            php,
-            documentRoot: DOCUMENT_ROOT,
-            url: preparedUrl,
-            password: preparedPassword,
-            site: null,
-            bundle,
-            log: statusLog,
-          })) ?? {};
+        const preparedInfo = await configureSite(setup, { url: preparedUrl, password: preparedPassword, bundle });
 
         // Pre-warm compiled CMS caches (DI containers, Twig/Fluid templates, autoloader maps) once.
         try {
@@ -603,22 +580,8 @@ async function bootSite({
           })) ?? {};
       } else {
         await ensureEphemeralRootMounted();
-        if (bundle.zipBytes) {
-          statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
-          await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
-        }
-        php.chdir(DOCUMENT_ROOT);
-        statusLog(`Configuring ${adapter.label}...`);
-        info =
-          (await adapter.configure({
-            php,
-            documentRoot: DOCUMENT_ROOT,
-            url,
-            password,
-            site: null,
-            bundle,
-            log: statusLog,
-          })) ?? {};
+        await installSiteFiles(setup, { bundle });
+        info = await configureSite(setup, { url, password, bundle });
       }
     } else if (remoteMount) {
       const remoteWorkDir = absSite
@@ -637,57 +600,9 @@ async function bootSite({
 
       await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(remoteWorkDir));
 
-      const hasCmsCore =
-        existsSync(join(remoteWorkDir, 'index.php')) ||
-        existsSync(join(remoteWorkDir, 'public', 'index.php'));
-
-      statusLog(`Pulling remote state from ${remoteSession.location.formatted}...`);
-      remotePullResult = await remoteSession.pull({
-        async beforeApply(manifest) {
-          if (hasCmsCore) return;
-          const cacheDir = getCacheDir(adapter.name);
-          bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir, log: statusLog });
-          if (!bundle?.zipBytes) return;
-
-          statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
-          if (!Object.keys(manifest?.files ?? {}).length) {
-            await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
-            return;
-          }
-
-          // A restore skips the installer. Put the core in place without seeding
-          // sample content that was removed from the saved site.
-          const extractTo = '/tmp/remote-bundle';
-          await unpackZip(php, bundle.zipBytes, extractTo);
-          await moveDirectoryContents(php, extractTo, DOCUMENT_ROOT, {
-            unwrapSingleDir: true,
-            skipExisting: true,
-            exclude: remoteSession.statePaths,
-          });
-        },
-      });
-      const hasPulledState = Object.keys(remotePullResult.manifest?.files ?? {}).length > 0;
-
-      php.chdir(DOCUMENT_ROOT);
-
-      if (mountsBeforeInstall.length > 0) {
-        debugLog(`Mounting ${mountsBeforeInstall.length} pre-install director${mountsBeforeInstall.length === 1 ? 'y' : 'ies'}...`);
-        await mountDirectories(php, mountsBeforeInstall);
-      }
-
-      statusLog(`Configuring ${adapter.label}...`);
-      info =
-        (await adapter.configure({
-          php,
-          documentRoot: DOCUMENT_ROOT,
-          url,
-          password,
-          site: hasCmsCore || hasPulledState ? remoteWorkDir : null,
-          remote: true,
-          bundle,
-          log: statusLog,
-        })) ?? {};
-
+      const restored = await restoreRemoteSite(setup, remoteSession, remoteWorkDir);
+      bundle = restored.bundle;
+      info = await configureSite(setup, { url, password, ...restored, remote: true });
       remoteSession.setPhp(php, DOCUMENT_ROOT, info.remoteStatePaths);
     } else {
       if (absSite && !reset) {
@@ -701,33 +616,9 @@ async function bootSite({
           await ensureEphemeralRootMounted();
         }
 
-        const cacheDir = getCacheDir(adapter.name);
-        bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir, log: statusLog });
-
-        if (bundle.zipBytes) {
-          statusLog(`Unpacking ${adapter.label} ${bundle.version ?? effectiveVersion}...`);
-          await unpackZip(php, bundle.zipBytes, bundle.extractTo ?? DOCUMENT_ROOT);
-        }
+        bundle = await installSiteFiles(setup);
       }
-
-      php.chdir(DOCUMENT_ROOT);
-
-      if (mountsBeforeInstall.length > 0) {
-        debugLog(`Mounting ${mountsBeforeInstall.length} pre-install director${mountsBeforeInstall.length === 1 ? 'y' : 'ies'}...`);
-        await mountDirectories(php, mountsBeforeInstall);
-      }
-
-      statusLog(`Configuring ${adapter.label}...`);
-      info =
-        (await adapter.configure({
-          php,
-          documentRoot: DOCUMENT_ROOT,
-          url,
-          password,
-          site: reset ? null : absSite,
-          bundle,
-          log: statusLog,
-        })) ?? {};
+      info = await configureSite(setup, { url, password, site: reset ? null : absSite, bundle });
     }
 
     if (absSite && reset) {
@@ -799,7 +690,6 @@ async function bootSite({
       preparedDir: preparedDirUsed,
       upperDir,
       remoteSession,
-      remotePullResult,
       effectivePhp: String(effectivePhp),
       effectiveVersion,
       statusLog,
@@ -894,23 +784,6 @@ async function listenWithFallback(server, { port, host, autoPortFallback, adapte
   }
 }
 
-async function resolvePublisherOrThrow(targetName) {
-  const { getPublisher, listPublishers } = await loadStaticModule();
-  const name = targetName ?? 'local';
-  const publisher = getPublisher(name);
-
-  if (!publisher) {
-    const available = listPublishers().map((p) => p.name).join(', ') || '(none)';
-    throw new PlaygroundError(`Unknown publish target "${name}". Available targets: ${available}`, {
-      code: 'invalid_option',
-      exitCode: EXIT_CODES.VALIDATION,
-      suggestions: [`Specify one of: ${available}`],
-    });
-  }
-
-  return publisher;
-}
-
 /**
  * Creates a unified in-process request dispatcher shared by the HTTP server and static exporter.
  */
@@ -991,32 +864,7 @@ export async function startPlayground({
       suggestions: ['Start without --login and sign in manually with the printed Admin URL and credentials.'],
     });
   }
-  const publishConfig = publishStaticOptions
-    ? {
-        outputDir: typeof publishStaticOptions === 'string'
-          ? publishStaticOptions
-          : (publishStaticOptions.outputDir ?? './dist'),
-        target: typeof publishStaticOptions === 'object' ? (publishStaticOptions.target ?? 'local') : 'local',
-        baseUrl: typeof publishStaticOptions === 'object' ? (publishStaticOptions.baseUrl ?? null) : null,
-        clean: typeof publishStaticOptions === 'object' ? Boolean(publishStaticOptions.clean) : false,
-        maxPages: typeof publishStaticOptions === 'object' ? (publishStaticOptions.maxPages ?? 500) : 500,
-        exclude: typeof publishStaticOptions === 'object' ? (publishStaticOptions.exclude ?? []) : [],
-        seeds: typeof publishStaticOptions === 'object' ? (publishStaticOptions.seeds ?? []) : [],
-        writeManifest: typeof publishStaticOptions === 'object' ? publishStaticOptions.writeManifest !== false : true,
-        space: typeof publishStaticOptions === 'object' ? (publishStaticOptions.space ?? null) : null,
-        team: typeof publishStaticOptions === 'object' ? (publishStaticOptions.team ?? null) : null,
-        access: typeof publishStaticOptions === 'object' ? (publishStaticOptions.access ?? null) : null,
-        branch: typeof publishStaticOptions === 'object' ? (publishStaticOptions.branch ?? null) : null,
-        message: typeof publishStaticOptions === 'object' ? (publishStaticOptions.message ?? null) : null,
-        dryRun: typeof publishStaticOptions === 'object' ? Boolean(publishStaticOptions.dryRun) : false,
-        token: typeof publishStaticOptions === 'object' ? (publishStaticOptions.token ?? null) : null,
-        apiUrl: typeof publishStaticOptions === 'object' ? (publishStaticOptions.apiUrl ?? null) : null,
-        profile: typeof publishStaticOptions === 'object' ? (publishStaticOptions.profile ?? null) : null,
-        claimToken: typeof publishStaticOptions === 'object' ? (publishStaticOptions.claimToken ?? null) : null,
-        execFile: typeof publishStaticOptions === 'object' ? (publishStaticOptions.execFile ?? null) : null,
-      }
-    : null;
-
+  const publishConfig = publishStaticOptions ? normalizePublishOptions(publishStaticOptions) : null;
   const publisher = publishConfig ? await resolvePublisherOrThrow(publishConfig.target) : null;
 
   let handleRequest = null;
@@ -1140,99 +988,27 @@ export async function startPlayground({
       : null;
 
     const triggerPublish = async (overrides = {}) => {
-      const cfg = publishConfig
-        ? { ...publishConfig, ...overrides }
-        : {
-            outputDir: overrides.outputDir ?? './dist',
-            target: overrides.target ?? 'local',
-            baseUrl: overrides.baseUrl ?? null,
-            clean: Boolean(overrides.clean),
-            maxPages: overrides.maxPages ?? 500,
-            exclude: overrides.exclude ?? [],
-            seeds: overrides.seeds ?? [],
-            writeManifest: overrides.writeManifest !== false,
-            space: overrides.space ?? null,
-            team: overrides.team ?? null,
-            access: overrides.access ?? null,
-            branch: overrides.branch ?? null,
-            message: overrides.message ?? null,
-            dryRun: Boolean(overrides.dryRun),
-            token: overrides.token ?? null,
-            apiUrl: overrides.apiUrl ?? null,
-            profile: overrides.profile ?? null,
-            claimToken: overrides.claimToken ?? null,
-            execFile: overrides.execFile ?? null,
-          };
-      const activePublisher = overrides.target
-        ? await resolvePublisherOrThrow(overrides.target)
-        : (publisher ?? await resolvePublisherOrThrow(cfg.target));
-
       if (publishInProgress) {
         throw new Error('Publish already in progress');
       }
 
       publishInProgress = true;
       try {
-        const { exportStaticSite } = await loadStaticModule();
-        const exported = await exportStaticSite({
-          dispatch,
+        const config = normalizePublishOptions({
+          ...publishConfig,
+          ...overrides,
+          target: overrides?.target ?? publishConfig?.target,
+        });
+        const { manifest, bytes, ...summary } = await publishSite({
+          booted,
           adapter,
-          version: bundle?.version ?? effectiveVersion,
-          phpVersion: effectivePhp,
+          dispatch,
           siteUrl: boundUrl,
-          baseUrl: cfg.baseUrl,
-          seeds: cfg.seeds,
-          exclude: cfg.exclude,
-          maxPages: cfg.maxPages,
-          php,
-          documentRoot: DOCUMENT_ROOT,
-          log: statusLog,
+          publisher: config.target === publishConfig?.target ? publisher : null,
+          config,
         });
-
-        const published = await activePublisher.publish({
-          files: exported.files,
-          manifest: exported.manifest,
-          options: {
-            outputDir: cfg.outputDir,
-            clean: cfg.clean,
-            writeManifest: cfg.writeManifest,
-            space: cfg.space,
-            team: cfg.team,
-            access: cfg.access,
-            branch: cfg.branch,
-            message: cfg.message,
-            dryRun: cfg.dryRun,
-            token: cfg.token,
-            apiUrl: cfg.apiUrl,
-            profile: cfg.profile,
-            claimToken: cfg.claimToken,
-            execFile: cfg.execFile,
-          },
-          log: statusLog,
-        });
-
-        lastPublish = {
-          ok: true,
-          target: published.target,
-          outputDir: published.outputDir ?? null,
-          url: published.url ?? null,
-          ...(published.versionUrl !== undefined ? { versionUrl: published.versionUrl } : {}),
-          ...(published.versionId !== undefined ? { versionId: published.versionId } : {}),
-          ...(published.spaceId !== undefined ? { spaceId: published.spaceId } : {}),
-          ...(published.dryRun !== undefined ? { dryRun: published.dryRun } : {}),
-          pages: exported.manifest.stats.pages,
-          assets: exported.manifest.stats.assets,
-          filesWritten: published.filesWritten,
-          filesDeleted: published.filesDeleted ?? 0,
-          totalBytes: published.bytes,
-          durationMs: exported.manifest.stats.durationMs,
-          warnings: exported.manifest.stats.warnings,
-          errors: exported.manifest.stats.errors,
-          diff: published.diff ?? null,
-          generatedAt: exported.manifest.generatedAt,
-        };
-
-        return { ...lastPublish, manifest: exported.manifest };
+        lastPublish = { ok: true, ...summary, totalBytes: bytes, generatedAt: manifest.generatedAt };
+        return { ...lastPublish, manifest };
       } finally {
         publishInProgress = false;
       }
@@ -1725,25 +1501,6 @@ export async function buildSnapshot({
  */
 export async function publishStatic({
   adapter,
-  outputDir = './dist',
-  target = 'local',
-  baseUrl = null,
-  clean = false,
-  maxPages = 500,
-  exclude = [],
-  seeds = [],
-  writeManifest = true,
-  space = null,
-  team = null,
-  access = null,
-  branch = null,
-  message = null,
-  dryRun = false,
-  token = null,
-  apiUrl = null,
-  profile = null,
-  claimToken = null,
-  execFile = null,
   url = 'http://127.0.0.1:8790',
   blueprintSource = null,
   version = null,
@@ -1759,8 +1516,10 @@ export async function publishStatic({
   verbosity = 'normal',
   quiet = false,
   log = (msg) => console.log(msg),
+  ...publishOptions
 }) {
-  const publisher = await resolvePublisherOrThrow(target);
+  const config = normalizePublishOptions(publishOptions);
+  const publisher = await resolvePublisherOrThrow(config.target);
 
   const booted = await bootSite({
     adapter,
@@ -1792,62 +1551,9 @@ export async function publishStatic({
       serialized,
     });
 
-    const { exportStaticSite } = await loadStaticModule();
-    const exported = await exportStaticSite({
-      dispatch,
-      adapter,
-      version: booted.bundle?.version ?? booted.effectiveVersion,
-      phpVersion: booted.effectivePhp,
-      siteUrl: url,
-      baseUrl,
-      seeds,
-      exclude,
-      maxPages,
-      php: booted.php,
-      documentRoot: DOCUMENT_ROOT,
-      log: booted.statusLog,
-    });
-
-    const published = await publisher.publish({
-      files: exported.files,
-      manifest: exported.manifest,
-      options: {
-        outputDir,
-        clean,
-        writeManifest,
-        space,
-        team,
-        access,
-        branch,
-        message,
-        dryRun,
-        token,
-        apiUrl,
-        profile,
-        claimToken,
-        execFile,
-      },
-      log: booted.statusLog,
-    });
-
+    const result = await publishSite({ booted, adapter, dispatch, siteUrl: url, publisher, config });
     return {
-      target: published.target,
-      outputDir: published.outputDir ?? null,
-      url: published.url ?? null,
-      ...(published.versionUrl !== undefined ? { versionUrl: published.versionUrl } : {}),
-      ...(published.versionId !== undefined ? { versionId: published.versionId } : {}),
-      ...(published.spaceId !== undefined ? { spaceId: published.spaceId } : {}),
-      ...(published.dryRun !== undefined ? { dryRun: published.dryRun } : {}),
-      filesWritten: published.filesWritten,
-      filesDeleted: published.filesDeleted ?? 0,
-      bytes: published.bytes,
-      pages: exported.manifest.stats.pages,
-      assets: exported.manifest.stats.assets,
-      durationMs: exported.manifest.stats.durationMs,
-      warnings: exported.manifest.stats.warnings,
-      errors: exported.manifest.stats.errors,
-      diff: published.diff ?? null,
-      manifest: exported.manifest,
+      ...result,
       version: booted.bundle?.version ?? booted.effectiveVersion,
       phpVersion: booted.effectivePhp,
       mounts: booted.mounts,

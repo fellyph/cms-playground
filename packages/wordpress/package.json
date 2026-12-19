@@ -24,7 +24,8 @@
   },
   "homepage": "https://github.com/fellyph/cms-playground#readme",
   "exports": {
-    ".": "./src/index.js"
+    ".": "./src/index.js",
+    "./metadata": "./src/metadata.js"
   },
   "dependencies": {
     "@cms-playground/core": "0.4.0"

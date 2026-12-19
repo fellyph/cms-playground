@@ -6,6 +6,8 @@ import { describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
+  bootPhp,
+  packZip,
   publishStatic,
   sha256File,
   startPlayground,
@@ -457,6 +459,57 @@ describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacef
     } finally {
       rmSync(workRoot, { recursive: true, force: true });
     }
+  });
+
+  it('installs core and restores saved files before configuring temporary and persistent sites', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-setup-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const source = join(root, 'source');
+    mkdirSync(join(source, 'data'), { recursive: true });
+    writeFileSync(join(source, 'data/title.txt'), 'saved');
+
+    const php = await bootPhp({ phpVersion: '8.4' });
+    let zipBytes;
+    try {
+      php.mkdir('/tmp/bundle/cms/data');
+      php.writeFile('/tmp/bundle/cms/index.php', '<?php echo file_get_contents(__DIR__ . "/data/title.txt");');
+      php.writeFile('/tmp/bundle/cms/data/sample.txt', 'starter content');
+      zipBytes = await packZip(php, '/tmp/bundle');
+    } finally {
+      php.exit();
+    }
+
+    let configuredSite;
+    let installs = 0;
+    const adapter = {
+      ...createSqliteTestAdapter(),
+      async resolveBundle() {
+        installs++;
+        return { version: '1.0', zipBytes };
+      },
+      async configure({ php, documentRoot, site, remote }) {
+        assert.ok(remote);
+        assert.ok(php.fileExists(`${documentRoot}/index.php`));
+        assert.equal(php.readFileAsText(`${documentRoot}/data/title.txt`), 'saved');
+        assert.equal(php.fileExists(`${documentRoot}/data/sample.txt`), false);
+        configuredSite = site;
+      },
+    };
+    await syncRemoteSite({ adapter, remoteMount, site: source, direction: 'push' });
+    const persistent = join(root, 'persistent');
+    for (const site of [undefined, persistent, persistent]) {
+      const instance = await startPlayground({ adapter, remoteMount, site, port: 0, quiet: true });
+      try {
+        assert.ok(configuredSite);
+        if (site) assert.equal(configuredSite, site);
+        assert.equal(await (await fetch(instance.url)).text(), 'saved');
+      } finally {
+        await instance.close();
+      }
+      assert.equal(existsSync(configuredSite), Boolean(site));
+    }
+    assert.equal(installs, 2, 'reopening a persistent site should reuse its core');
   });
 
   it('publishes static site via publishStatic with target=spacefast and injected execFile', async () => {

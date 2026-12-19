@@ -1,13 +1,15 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import adapters from '../website/adapters.js';
+import { versionFlags } from '../website/builder.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const sourceDir = path.join(rootDir, 'website');
 const outputDir = path.join(rootDir, 'dist', 'site');
 
-const REQUIRED_FILES = ['index.html', 'styles.css', 'app.js', 'favicon.svg'];
+const REQUIRED_FILES = ['index.html', 'styles.css', 'app.js', 'builder.js', 'adapters.js', 'favicon.svg'];
 
 export async function buildSite({ outDir = outputDir } = {}) {
   for (const file of REQUIRED_FILES) {
@@ -40,8 +42,12 @@ export async function buildSite({ outDir = outputDir } = {}) {
   await fs.rm(outDir, { recursive: true, force: true });
   await fs.mkdir(outDir, { recursive: true });
   await fs.cp(sourceDir, outDir, { recursive: true });
+  // Keep the deployed site self-contained without shipping the adapter runtimes.
+  await fs.writeFile(path.join(outDir, 'adapters.js'), `export default ${JSON.stringify(adapters, null, 2)};\n`);
 
-  const builtHtml = html.replace(/PHP-WASM CLI v[\d.]+/g, `PHP-WASM CLI v${version}`);
+  const builtHtml = html
+    .replace(/PHP-WASM CLI v[\d.]+/g, `PHP-WASM CLI v${version}`)
+    .replaceAll('--drupal --auto-mount', `${versionFlags('drupal')} --auto-mount`);
   await fs.writeFile(path.join(outDir, 'index.html'), builtHtml, 'utf8');
   await fs.writeFile(path.join(outDir, '.nojekyll'), '', 'utf8');
 

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { EXIT_CODES, PlaygroundError } from '@cms-playground/core';
+import pkg from '../package.json' with { type: 'json' };
 import { formatDoctorText, run, runDoctorChecks } from '../src/cli.js';
 
 const tempDirs = [];
@@ -55,17 +56,34 @@ describe('@cms-playground/cli doctor and --dry-run', () => {
     assert.equal(report.checks[4].details.detected, true);
     assert.equal(report.checks[4].details.cms, 'wp');
 
-    const unsupportedNode = await runDoctorChecks({
-      cwd: dir,
-      port: 0,
-      nodeVersion: '20.0.0',
-      resolveCacheRootImpl: () => join(dir, 'cache'),
-    });
-    assert.equal(unsupportedNode.ok, false);
-    assert.equal(unsupportedNode.checks[0].ok, false);
-
     const text = formatDoctorText(report);
     assert.match(text, /All preflight checks passed/);
+  });
+
+  for (const [nodeVersion, supported] of [
+    ['20.0.0', false], ['22.16.0', false], ['24.17.9', false], ['24.18.0-rc.1', false],
+    ['24.18.0', true], ['v24.18.1', true], ['25.0.0', true],
+  ]) {
+    it(`reports Node ${nodeVersion} as ${supported ? 'supported' : 'unsupported'}`, async () => {
+      const report = await runDoctorChecks({ cwd: makeTempDir(), port: 0, nodeVersion });
+      const node = report.checks.find((check) => check.name === 'node');
+      assert.equal(node.ok, supported);
+      assert.equal(report.ok, supported);
+      assert.equal(node.details.minimum, pkg.engines.node);
+      assert.ok(node.message.includes(pkg.engines.node));
+      assert.ok(formatDoctorText(report).includes(node.message));
+    });
+  }
+
+  it('reports the same engine requirement and outcome in text and JSON', async () => {
+    const args = ['doctor', '--port=0', `--cwd=${makeTempDir()}`];
+    const human = await captureLogs(() => run(args, { env: {} }));
+    const json = await captureLogs(() => run([...args, '--json'], { env: {} }));
+    const node = JSON.parse(json.output).data.checks.find((check) => check.name === 'node');
+    assert.equal(node.details.minimum, pkg.engines.node);
+    assert.ok(human.output.includes(node.message));
+    assert.match(human.output, node.ok ? /ok\s+node/ : /fail\s+node/);
+    assert.equal(human.result, json.result);
   });
 
   it('returns ok=false and exits 1 when requested port is already in use', async () => {

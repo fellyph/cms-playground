@@ -1,6 +1,7 @@
 // WordPress adapter for @cms-playground.
 // Downloads official WordPress + WordPress/sqlite-database-integration and installs on SQLite inside PHP-WASM.
 
+import metadata from './metadata.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -129,13 +130,7 @@ function updateSiteUrl(php, documentRoot, url, preparedUrl) {
 }
 
 export const wordpressAdapter = {
-  name: 'wp',
-  label: 'WordPress',
-  aliases: ['wp', 'wordpress'],
-  defaultPhp: '8.4',
-  supportedPhp: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5'],
-  defaultVersion: 'latest',
-  adminPath: '/wp-admin/',
+  ...metadata,
   statePaths: ['wp-content/database', 'wp-content/uploads', 'wp-config.php'],
   staticExport: {
     exclude: [
@@ -150,7 +145,6 @@ export const wordpressAdapter = {
     ],
     optionalSeeds: ['/wp-sitemap.xml'],
   },
-  cliEntrypoint: null,
   blueprintSteps,
   blueprintStepSchemas,
 
