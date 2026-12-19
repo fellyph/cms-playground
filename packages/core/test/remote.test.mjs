@@ -64,9 +64,10 @@ describe('@cms-playground/core remote mount spec', () => {
     assert.equal(httpsUrl.branch, 'feat/v2');
     assert.deepEqual(httpsUrl.params, { team: 'acme' });
 
-    const fileLoc = parseRemoteMountSpec('file:///tmp/cms-remote#dev');
+    const target = join(tmpdir(), 'cms-remote');
+    const fileLoc = parseRemoteMountSpec(`${pathToFileURL(target).href}#dev`);
     assert.equal(fileLoc.provider, 'file');
-    assert.equal(fileLoc.target, '/tmp/cms-remote');
+    assert.equal(fileLoc.target, target);
     assert.equal(fileLoc.branch, 'dev');
   });
 
