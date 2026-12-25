@@ -251,15 +251,11 @@ export const spacefastProvider = {
     if (!match) {
       return null;
     }
-    const params = {};
-    for (const [key, value] of url.searchParams.entries()) {
-      params[key] = value;
-    }
     return {
       target: match[1].toLowerCase(),
       prefix: decodeURIComponent(url.pathname),
       branch: url.hash ? decodeURIComponent(url.hash.slice(1)) : undefined,
-      params,
+      params: Object.fromEntries(url.searchParams),
     };
   },
 

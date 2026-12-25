@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_FETCH_TIMEOUT_MS } from './cache.js';
 import { EXIT_CODES, PlaygroundError, formatJsonPointer } from './errors.js';
-import { phpSingleQuote, runPhpCode, unpackZip } from './runtime.js';
+import { DOCUMENT_ROOT, phpSingleQuote, runPhpCode, unpackZip } from './runtime.js';
 
 export const CORE_STEP_SCHEMAS = Object.freeze({
   runPHP: Object.freeze({
@@ -31,31 +31,36 @@ export const CORE_STEP_SCHEMAS = Object.freeze({
   }),
 });
 
+function stepError(message, stepIndex, field, details = {}) {
+  return new PlaygroundError(message, {
+    code: 'invalid_blueprint_step',
+    exitCode: EXIT_CODES.VALIDATION,
+    pointer: stepIndex === undefined
+      ? undefined
+      : formatJsonPointer('steps', stepIndex, ...(field ? [field] : [])),
+    ...details,
+  });
+}
+
+function resolveStepPath(documentRoot, path, stepIndex, field) {
+  try {
+    return resolveVfsPath(documentRoot, path);
+  } catch (error) {
+    throw stepError(error.message, stepIndex, field, { cause: error });
+  }
+}
+
 export const CORE_STEPS = {
   async runPHP({ code }, context) {
     if (typeof code !== 'string') {
-      throw new PlaygroundError('Blueprint step runPHP requires a string "code" property', {
-        code: 'invalid_blueprint_step',
-        exitCode: EXIT_CODES.VALIDATION,
-        pointer: context.stepIndex !== undefined ? formatJsonPointer('steps', context.stepIndex, 'code') : undefined,
-      });
+      throw stepError('Blueprint step runPHP requires a string "code" property', context.stepIndex, 'code');
     }
     const cleaned = code.replace(/^\s*<\?(?:php)?\s*/i, '');
     await runPhpCode(context.php, `chdir(${phpSingleQuote(context.documentRoot)});\n${cleaned}`);
   },
 
   async writeFile({ path, data }, context) {
-    let target;
-    try {
-      target = resolveVfsPath(context.documentRoot, path);
-    } catch (error) {
-      throw new PlaygroundError(error.message, {
-        code: 'invalid_blueprint_step',
-        exitCode: EXIT_CODES.VALIDATION,
-        pointer: context.stepIndex !== undefined ? formatJsonPointer('steps', context.stepIndex, 'path') : undefined,
-        cause: error,
-      });
-    }
+    const target = resolveStepPath(context.documentRoot, path, context.stepIndex, 'path');
     const parent = target.slice(0, target.lastIndexOf('/'));
 
     if (parent) {
@@ -66,27 +71,13 @@ export const CORE_STEPS = {
   },
 
   async mkdir({ path }, context) {
-    let target;
-    try {
-      target = resolveVfsPath(context.documentRoot, path);
-    } catch (error) {
-      throw new PlaygroundError(error.message, {
-        code: 'invalid_blueprint_step',
-        exitCode: EXIT_CODES.VALIDATION,
-        pointer: context.stepIndex !== undefined ? formatJsonPointer('steps', context.stepIndex, 'path') : undefined,
-        cause: error,
-      });
-    }
+    const target = resolveStepPath(context.documentRoot, path, context.stepIndex, 'path');
     context.php.mkdir(target);
   },
 
   async unzip({ url, to = '' }, context) {
     if (typeof url !== 'string' || !url) {
-      throw new PlaygroundError('Blueprint step unzip requires a non-empty "url" property', {
-        code: 'invalid_blueprint_step',
-        exitCode: EXIT_CODES.VALIDATION,
-        pointer: context.stepIndex !== undefined ? formatJsonPointer('steps', context.stepIndex, 'url') : undefined,
-      });
+      throw stepError('Blueprint step unzip requires a non-empty "url" property', context.stepIndex, 'url');
     }
 
     const resolved = new URL(url, context.baseUrl);
@@ -99,14 +90,7 @@ export const CORE_STEPS = {
       } catch {}
 
       if (baseProtocol !== 'file:') {
-        throw new PlaygroundError(
-          `Cannot read local file URL "${resolved.href}" from a non-local blueprint`,
-          {
-            code: 'invalid_blueprint_step',
-            exitCode: EXIT_CODES.VALIDATION,
-            pointer: context.stepIndex !== undefined ? formatJsonPointer('steps', context.stepIndex, 'url') : undefined,
-          }
-        );
+        throw stepError(`Cannot read local file URL "${resolved.href}" from a non-local blueprint`, context.stepIndex, 'url');
       }
 
       bytes = new Uint8Array(readFileSync(fileURLToPath(resolved)));
@@ -117,28 +101,19 @@ export const CORE_STEPS = {
       });
 
       if (!response.ok) {
-        throw new PlaygroundError(`Cannot download ${resolved.href}: HTTP ${response.status}`, {
+        throw stepError(`Cannot download ${resolved.href}: HTTP ${response.status}`, context.stepIndex, 'url', {
           code: 'download_failed',
           exitCode: EXIT_CODES.NETWORK,
           retryable: true,
-          pointer: context.stepIndex !== undefined ? formatJsonPointer('steps', context.stepIndex, 'url') : undefined,
         });
       }
 
       bytes = new Uint8Array(await response.arrayBuffer());
     }
 
-    let target;
-    try {
-      target = to ? resolveVfsPath(context.documentRoot, to) : context.documentRoot;
-    } catch (error) {
-      throw new PlaygroundError(error.message, {
-        code: 'invalid_blueprint_step',
-        exitCode: EXIT_CODES.VALIDATION,
-        pointer: context.stepIndex !== undefined ? formatJsonPointer('steps', context.stepIndex, 'to') : undefined,
-        cause: error,
-      });
-    }
+    const target = to
+      ? resolveStepPath(context.documentRoot, to, context.stepIndex, 'to')
+      : context.documentRoot;
 
     await unpackZip(context.php, bytes, target);
   },
@@ -201,11 +176,7 @@ function validateBlueprint(blueprint, source) {
   if (Array.isArray(blueprint.steps)) {
     for (const [index, step] of blueprint.steps.entries()) {
       if (!step || typeof step !== 'object' || Array.isArray(step)) {
-        throw new PlaygroundError(`Invalid blueprint "${source}": step ${index + 1} must be an object`, {
-          code: 'invalid_blueprint_step',
-          exitCode: EXIT_CODES.VALIDATION,
-          pointer: formatJsonPointer('steps', index),
-        });
+        throw stepError(`Invalid blueprint "${source}": step ${index + 1} must be an object`, index);
       }
     }
   }
@@ -237,32 +208,19 @@ export function validateBlueprintSteps(
 
   for (const [index, step] of steps.entries()) {
     if (!step || typeof step !== 'object' || Array.isArray(step)) {
-      throw new PlaygroundError(`Invalid blueprint "${source}": step ${index + 1} must be an object`, {
-        code: 'invalid_blueprint_step',
-        exitCode: EXIT_CODES.VALIDATION,
-        pointer: formatJsonPointer('steps', index),
-      });
+      throw stepError(`Invalid blueprint "${source}": step ${index + 1} must be an object`, index);
     }
 
     if (typeof step.step !== 'string' || !step.step.trim()) {
-      throw new PlaygroundError(`Blueprint step ${index + 1}: missing string "step" property`, {
-        code: 'invalid_blueprint_step',
-        exitCode: EXIT_CODES.VALIDATION,
-        pointer: formatJsonPointer('steps', index, 'step'),
+      throw stepError(`Blueprint step ${index + 1}: missing string "step" property`, index, 'step', {
         suggestions: [`Specify a step name. Known steps: ${knownList}`],
       });
     }
 
     if (!knownSteps.has(step.step)) {
-      throw new PlaygroundError(
-        `Blueprint step ${index + 1}: unknown step "${step.step}". Known steps: ${knownList}`,
-        {
-          code: 'invalid_blueprint_step',
-          exitCode: EXIT_CODES.VALIDATION,
-          pointer: formatJsonPointer('steps', index, 'step'),
-          suggestions: [`Known steps: ${knownList}`],
-        }
-      );
+      throw stepError(`Blueprint step ${index + 1}: unknown step "${step.step}". Known steps: ${knownList}`, index, 'step', {
+        suggestions: [`Known steps: ${knownList}`],
+      });
     }
 
     const schema = adapterStepSchemas?.[step.step] ?? CORE_STEP_SCHEMAS[step.step];
@@ -276,42 +234,17 @@ export function validateBlueprintSteps(
 
         if (isMissing) {
           const qualifier = mustBeNonEmptyString ? 'a non-empty string ' : '';
-          throw new PlaygroundError(
-            `Blueprint step ${index + 1} (${step.step}): requires ${qualifier}"${field}" property`,
-            {
-              code: 'invalid_blueprint_step',
-              exitCode: EXIT_CODES.VALIDATION,
-              pointer: formatJsonPointer('steps', index, field),
-            }
-          );
+          throw stepError(`Blueprint step ${index + 1} (${step.step}): requires ${qualifier}"${field}" property`, index, field);
         }
       }
     }
 
     if (step.step === 'writeFile' || step.step === 'mkdir') {
-      try {
-        resolveVfsPath('/var/www/html', step.path);
-      } catch (error) {
-        throw new PlaygroundError(error.message, {
-          code: 'invalid_blueprint_step',
-          exitCode: EXIT_CODES.VALIDATION,
-          pointer: formatJsonPointer('steps', index, 'path'),
-          cause: error,
-        });
-      }
+      resolveStepPath(DOCUMENT_ROOT, step.path, index, 'path');
     }
 
     if (step.step === 'unzip' && step.to !== undefined && step.to !== '') {
-      try {
-        resolveVfsPath('/var/www/html', step.to);
-      } catch (error) {
-        throw new PlaygroundError(error.message, {
-          code: 'invalid_blueprint_step',
-          exitCode: EXIT_CODES.VALIDATION,
-          pointer: formatJsonPointer('steps', index, 'to'),
-          cause: error,
-        });
-      }
+      resolveStepPath(DOCUMENT_ROOT, step.to, index, 'to');
     }
   }
 
@@ -395,26 +328,16 @@ export async function runBlueprint(blueprint, context, adapterSteps = {}) {
 
   for (const [index, step] of steps.entries()) {
     if (!step || typeof step !== 'object' || Array.isArray(step)) {
-      throw new PlaygroundError(`Blueprint step ${index + 1}: expected a step object`, {
-        code: 'invalid_blueprint_step',
-        exitCode: EXIT_CODES.VALIDATION,
-        pointer: formatJsonPointer('steps', index),
-      });
+      throw stepError(`Blueprint step ${index + 1}: expected a step object`, index);
     }
 
     const fn = registry[step.step];
 
     if (!fn) {
       const known = Object.keys(registry).join(', ');
-      throw new PlaygroundError(
-        `Blueprint step ${index + 1}: unknown step "${step.step}". Known steps: ${known}`,
-        {
-          code: 'invalid_blueprint_step',
-          exitCode: EXIT_CODES.VALIDATION,
-          pointer: formatJsonPointer('steps', index, 'step'),
-          suggestions: [`Known steps: ${known}`],
-        }
-      );
+      throw stepError(`Blueprint step ${index + 1}: unknown step "${step.step}". Known steps: ${known}`, index, 'step', {
+        suggestions: [`Known steps: ${known}`],
+      });
     }
 
     context.log?.(`Blueprint step ${index + 1}/${steps.length}: ${step.step}`);
@@ -422,10 +345,7 @@ export async function runBlueprint(blueprint, context, adapterSteps = {}) {
       await fn(step, { ...context, stepIndex: index });
     } catch (error) {
       if (error instanceof PlaygroundError) {
-        if (error.pointer === undefined) {
-          error.pointer = formatJsonPointer('steps', index);
-        }
-        throw error;
+        error.pointer ??= formatJsonPointer('steps', index);
       }
       throw error;
     }

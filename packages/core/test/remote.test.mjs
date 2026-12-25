@@ -791,7 +791,7 @@ describe('@cms-playground/core spacefast static publisher', () => {
         space: 'my-static-site',
         team: 'acme',
         access: 'public',
-        gitBranch: 'main',
+        branch: 'main',
         message: 'deploy static',
         dryRun: true,
         execFile: mockExecFile,
@@ -817,7 +817,7 @@ describe('@cms-playground/core spacefast static publisher', () => {
     assert.ok(capturedArgs.includes('--dry-run'));
 
     assert.deepEqual(stagedFilesAtCall, { index: true, css: true, manifest: true });
-    // Temp staging directory should be cleaned up when keepOutput is not set
+    // Temp staging directory should be cleaned up
     assert.equal(existsSync(capturedArgs[1]), false);
 
     assert.equal(result.target, 'spacefast');

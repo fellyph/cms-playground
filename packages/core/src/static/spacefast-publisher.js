@@ -1,8 +1,8 @@
 // Built-in Spacefast static website publisher via `sf publish --mode website`.
 
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   appendSfCommonFlags,
   parseSpacefastReceipt,
@@ -21,15 +21,10 @@ export const spacefastPublisher = {
   label: 'Spacefast',
 
   async publish({ files, manifest, options = {}, log = () => {} }) {
-    const keepOutput = Boolean(options.keepOutput && options.outputDir);
     const writeManifest = options.writeManifest !== false;
-    const stageDir = keepOutput
-      ? resolve(options.outputDir)
-      : mkdtempSync(join(tmpdir(), 'cms-pg-sf-static-'));
+    const stageDir = mkdtempSync(join(tmpdir(), 'cms-pg-sf-static-'));
 
     try {
-      mkdirSync(stageDir, { recursive: true });
-
       let filesWritten = 0;
       let totalBytes = 0;
 
@@ -54,9 +49,8 @@ export const spacefastPublisher = {
       if (options.access) {
         args.push('--access', String(options.access));
       }
-      const gitBranch = options.gitBranch ?? options.branch;
-      if (gitBranch) {
-        args.push('--git-branch', String(gitBranch));
+      if (options.branch) {
+        args.push('--git-branch', String(options.branch));
       }
       if (options.message) {
         args.push('--message', String(options.message));
@@ -82,16 +76,14 @@ export const spacefastPublisher = {
         url: receipt.url,
         versionUrl: receipt.versionUrl,
         dryRun: Boolean(options.dryRun),
-        outputDir: keepOutput ? stageDir : null,
+        outputDir: null,
         filesWritten,
         bytes: totalBytes,
         manifest,
         receipt: receipt.raw,
       };
     } finally {
-      if (!keepOutput) {
-        rmSync(stageDir, { recursive: true, force: true });
-      }
+      rmSync(stageDir, { recursive: true, force: true });
     }
   },
 };
