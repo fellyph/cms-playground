@@ -9,14 +9,23 @@
 //   cms-playground setup agent    [--agent <id>] [--project] [--yes] [--skip-mcp] [--dry-run]
 //   cms-playground list
 
-import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, rmSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { getAdapter, listAdapters, registerAdapter } from '@cms-playground/core/adapter';
 import { EXIT_CODES, PlaygroundError, classifyError, toErrorPayload } from '@cms-playground/core/errors';
+import { writeFileAtomic } from '@cms-playground/core/remote';
 import { parseMountSpec } from '@cms-playground/core/runtime';
-import { buildCliMap, findCommandHelp, renderCommandHelp, renderGlobalHelp } from './map.js';
+import {
+  buildCliMap,
+  buildCliPaths,
+  describeAdapter,
+  findCommandHelp,
+  renderCommandHelp,
+  renderGlobalHelp,
+} from './map.js';
 import { builtinAliases } from './builtin-adapters.js';
-import { loadProjectConfig } from './project-config.js';
+import { resolveAutoMount, resolveMaybeUrl } from './inputs.js';
+import { PUBLISH_ACCESS_LEVELS, loadProjectConfig } from './project-config.js';
 import { createUi } from './ui.js';
 
 const CMS_COMMANDS = new Set(['start', 'run-blueprint', 'build-snapshot', 'publish-static', 'sync', 'cli', 'fetch']);
@@ -60,7 +69,49 @@ export async function ensureAllBuiltinAdapters() {
 
 const VERBOSITY_LEVELS = ['quiet', 'normal', 'debug'];
 const SYNC_DIRECTIONS = ['push', 'pull', 'status'];
-const PUBLISH_ACCESS_LEVELS = ['private', 'team', 'public'];
+
+// Flags without a value, and the option each one turns on.
+const SWITCH_FLAGS = new Map([
+  ['--json', 'json'],
+  ['--paths', 'paths'],
+  ['-h', 'help'],
+  ['--help', 'help'],
+  ['-p', 'project'],
+  ['--project', 'project'],
+  ['-y', 'yes'],
+  ['--yes', 'yes'],
+  ['--skip-mcp', 'skipMcp'],
+  ['--dry-run', 'dryRun'],
+  ['--force', 'force'],
+  ['--clean', 'clean'],
+  ['--fail-on-error', 'failOnError'],
+  ['--status', 'status'],
+  ['--headers', 'headers'],
+  ['--body', 'body'],
+  ['--summary', 'summary'],
+  ['--fail-on-php-error', 'failOnPhpError'],
+  ['--reset', 'reset'],
+  ['--login', 'login'],
+  ['--open', 'open'],
+  ['--sync-on-exit', 'syncOnExit'],
+]);
+
+// Flags whose value is stored as given. Flags that need validation are in parseCliArgs.
+const STRING_FLAGS = new Map([
+  ['php', 'php'],
+  ['ready-file', 'readyFile'],
+  ['site', 'site'],
+  ['blueprint', 'blueprint'],
+  ['output', 'output'],
+  ['base-url', 'baseUrl'],
+  ['remote-mount', 'remoteMount'],
+  ['remote', 'remoteMount'],
+  ['remote-branch', 'remoteBranch'],
+  ['space', 'space'],
+  ['team', 'team'],
+  ['message', 'message'],
+  ['data', 'data'],
+]);
 
 export const HELP_TEXT = renderGlobalHelp(buildCliMap());
 
@@ -90,6 +141,14 @@ export function wantsJsonOutput(argv = [], env = process.env) {
   return mainArgs.includes('--json');
 }
 
+function invalidOption(message, suggestion, code = 'invalid_option') {
+  return new PlaygroundError(message, {
+    code,
+    exitCode: EXIT_CODES.VALIDATION,
+    suggestions: [suggestion],
+  });
+}
+
 /**
  * Pre-scans mainArgs for --cwd=<path> / --cwd <path> before all other options are parsed.
  */
@@ -99,29 +158,17 @@ function extractCwdArg(mainArgs, baseCwd) {
   for (let i = 0; i < mainArgs.length; i++) {
     const arg = mainArgs[i];
 
-    if (arg === '--cwd') {
-      const next = mainArgs[++i];
-      if (next === undefined || next === '' || next.startsWith('--')) {
-        throw new PlaygroundError('Option --cwd requires a value', {
-          code: 'missing_option',
-          exitCode: EXIT_CODES.VALIDATION,
-          suggestions: ['Pass --cwd=<path> with a directory path.'],
-        });
-      }
-      rawCwd = next;
+    if (arg !== '--cwd' && !arg.startsWith('--cwd=')) {
       continue;
     }
 
-    if (arg.startsWith('--cwd=')) {
-      const val = arg.slice('--cwd='.length);
-      if (val === '') {
-        throw new PlaygroundError('Option --cwd requires a value', {
-          code: 'missing_option',
-          exitCode: EXIT_CODES.VALIDATION,
-          suggestions: ['Pass --cwd=<path> with a directory path.'],
-        });
-      }
-      rawCwd = val;
+    rawCwd = arg === '--cwd' ? mainArgs[++i] : arg.slice('--cwd='.length);
+    if (!rawCwd || (arg === '--cwd' && rawCwd.startsWith('--'))) {
+      throw invalidOption(
+        'Option --cwd requires a value',
+        'Pass --cwd=<path> with a directory path.',
+        'missing_option'
+      );
     }
   }
 
@@ -217,98 +264,8 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
       continue;
     }
 
-    if (arg === '--json') {
-      options.json = true;
-      continue;
-    }
-
-    if (arg === '--paths') {
-      options.paths = true;
-      continue;
-    }
-
-    if (arg === '-h' || arg === '--help') {
-      options.help = true;
-      continue;
-    }
-
-    if (arg === '-p' || arg === '--project') {
-      options.project = true;
-      continue;
-    }
-
-    if (arg === '-y' || arg === '--yes') {
-      options.yes = true;
-      continue;
-    }
-
-    if (arg === '--skip-mcp') {
-      options.skipMcp = true;
-      continue;
-    }
-
-    if (arg === '--dry-run') {
-      options.dryRun = true;
-      continue;
-    }
-
-    if (arg === '--force') {
-      options.force = true;
-      continue;
-    }
-
-    if (arg === '--clean') {
-      options.clean = true;
-      continue;
-    }
-
-    if (arg === '--fail-on-error') {
-      options.failOnError = true;
-      continue;
-    }
-
-    if (arg === '--status') {
-      options.status = true;
-      continue;
-    }
-
-    if (arg === '--headers') {
-      options.headers = true;
-      continue;
-    }
-
-    if (arg === '--body') {
-      options.body = true;
-      continue;
-    }
-
-    if (arg === '--summary') {
-      options.summary = true;
-      continue;
-    }
-
-    if (arg === '--fail-on-php-error') {
-      options.failOnPhpError = true;
-      continue;
-    }
-
-    if (arg === '--reset') {
-      options.reset = true;
-      continue;
-    }
-
-    if (arg === '--login') {
-      options.login = true;
-      continue;
-    }
-
-    if (arg === '--open') {
-      options.open = true;
-      continue;
-    }
-
-    if (arg === '--sync-on-exit') {
-      options.syncOnExit = true;
+    if (SWITCH_FLAGS.has(arg)) {
+      options[SWITCH_FLAGS.get(arg)] = true;
       continue;
     }
 
@@ -354,42 +311,45 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
       }
 
       const nextValue = () => {
-        if (inlineValue !== null) {
-          if (inlineValue === '') {
-            throw new PlaygroundError(`Option --${key} requires a value`, {
-              code: 'missing_option',
-              exitCode: EXIT_CODES.VALIDATION,
-            });
-          }
+        const value = inlineValue ?? mainArgs[++i];
 
-          return inlineValue;
-        }
-
-        const next = mainArgs[++i];
-
-        if (next === undefined || next === '' || next.startsWith('--')) {
+        if (!value || (inlineValue === null && value.startsWith('--'))) {
           throw new PlaygroundError(`Option --${key} requires a value`, {
             code: 'missing_option',
             exitCode: EXIT_CODES.VALIDATION,
           });
         }
 
-        return next;
+        return value;
       };
 
+      const nextChoice = (choices) => {
+        const value = nextValue().trim().toLowerCase();
+        if (!choices.includes(value)) {
+          const expected = choices.join(', ');
+          throw invalidOption(
+            `Invalid --${key} value "${value}". Expected one of: ${expected}`,
+            `Use one of: ${expected}`
+          );
+        }
+        return value;
+      };
+
+      if (STRING_FLAGS.has(key)) {
+        options[STRING_FLAGS.get(key)] = nextValue();
+        continue;
+      }
+
       switch (key) {
-        case 'php':
-          options.php = nextValue();
-          break;
         case 'port':
           options.port = Number(nextValue());
           options.portExplicit = true;
           if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
-            throw new PlaygroundError(`Invalid port: ${options.port}`, {
-              code: 'invalid_port',
-              exitCode: EXIT_CODES.VALIDATION,
-              suggestions: ['Specify an integer port between 0 and 65535 (use 0 for an ephemeral port).'],
-            });
+            throw invalidOption(
+              `Invalid port: ${options.port}`,
+              'Specify an integer port between 0 and 65535 (use 0 for an ephemeral port).',
+              'invalid_port'
+            );
           }
           break;
         case 'host':
@@ -403,92 +363,32 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
           } else {
             const parsedWorkers = Number(rawWorkers);
             if (!Number.isInteger(parsedWorkers) || parsedWorkers < 1 || parsedWorkers > 32) {
-              throw new PlaygroundError(
+              throw invalidOption(
                 `Invalid --workers value "${rawWorkers}". Expected an integer between 1 and 32, or "auto".`,
-                {
-                  code: 'invalid_option',
-                  exitCode: EXIT_CODES.VALIDATION,
-                  suggestions: ['Pass --workers=4, --workers=auto, or omit --workers for the default single worker.'],
-                }
+                'Pass --workers=4, --workers=auto, or omit --workers for the default single worker.'
               );
             }
             options.workers = parsedWorkers;
           }
           break;
         }
-        case 'ready-file':
-          options.readyFile = nextValue();
-          break;
-        case 'site':
-          options.site = nextValue();
-          break;
-        case 'blueprint':
-          options.blueprint = nextValue();
-          break;
-        case 'output':
-          options.output = nextValue();
-          break;
-        case 'base-url':
-          options.baseUrl = nextValue();
-          break;
         case 'target':
           options.target = nextValue();
           options.targetExplicit = true;
           break;
-        case 'remote-mount':
-        case 'remote':
-          options.remoteMount = nextValue();
+        case 'direction':
+          options.direction = nextChoice(SYNC_DIRECTIONS);
           break;
-        case 'remote-branch':
-          options.remoteBranch = nextValue();
-          break;
-        case 'direction': {
-          const direction = nextValue().trim().toLowerCase();
-          if (!SYNC_DIRECTIONS.includes(direction)) {
-            throw new PlaygroundError(
-              `Invalid --direction value "${direction}". Expected one of: ${SYNC_DIRECTIONS.join(', ')}`,
-              {
-                code: 'invalid_option',
-                exitCode: EXIT_CODES.VALIDATION,
-                suggestions: [`Use one of: ${SYNC_DIRECTIONS.join(', ')}`],
-              }
-            );
-          }
-          options.direction = direction;
-          break;
-        }
-        case 'space':
-          options.space = nextValue();
-          break;
-        case 'team':
-          options.team = nextValue();
-          break;
-        case 'access': {
-          const access = nextValue().trim().toLowerCase();
-          if (!PUBLISH_ACCESS_LEVELS.includes(access)) {
-            throw new PlaygroundError(
-              `Invalid --access value "${access}". Expected one of: ${PUBLISH_ACCESS_LEVELS.join(', ')}`,
-              {
-                code: 'invalid_option',
-                exitCode: EXIT_CODES.VALIDATION,
-                suggestions: [`Use one of: ${PUBLISH_ACCESS_LEVELS.join(', ')}`],
-              }
-            );
-          }
-          options.access = access;
-          break;
-        }
-        case 'message':
-          options.message = nextValue();
+        case 'access':
+          options.access = nextChoice(PUBLISH_ACCESS_LEVELS);
           break;
         case 'max-pages': {
           const parsedMax = Number(nextValue());
           if (!Number.isInteger(parsedMax) || parsedMax < 1) {
-            throw new PlaygroundError(`Invalid --max-pages value: ${parsedMax}. Expected a positive integer.`, {
-              code: 'invalid_option',
-              exitCode: EXIT_CODES.VALIDATION,
-              suggestions: ['Pass a positive integer, e.g. --max-pages=200.'],
-            });
+            throw invalidOption(
+              `Invalid --max-pages value: ${parsedMax}. Expected a positive integer.`,
+              'Pass a positive integer, e.g. --max-pages=200.'
+            );
           }
           options.maxPages = parsedMax;
           break;
@@ -508,11 +408,10 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
         case 'method': {
           const verb = nextValue().trim().toUpperCase();
           if (!/^[A-Z]+$/.test(verb)) {
-            throw new PlaygroundError(`Invalid HTTP method: ${verb}`, {
-              code: 'invalid_option',
-              exitCode: EXIT_CODES.VALIDATION,
-              suggestions: ['Pass a valid HTTP method such as GET, POST, PUT, PATCH, DELETE, or HEAD.'],
-            });
+            throw invalidOption(
+              `Invalid HTTP method: ${verb}`,
+              'Pass a valid HTTP method such as GET, POST, PUT, PATCH, DELETE, or HEAD.'
+            );
           }
           options.method = verb;
           break;
@@ -520,29 +419,23 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
         case 'header': {
           const rawHeader = nextValue();
           const colonIdx = rawHeader.indexOf(':');
-          const headerName = colonIdx === -1 ? '' : rawHeader.slice(0, colonIdx).trim();
-          const headerVal = colonIdx === -1 ? '' : rawHeader.slice(colonIdx + 1).trim();
-          if (colonIdx === -1 || !headerName) {
-            throw new PlaygroundError(`Invalid --header value "${rawHeader}". Expected "Name: Value".`, {
-              code: 'invalid_option',
-              exitCode: EXIT_CODES.VALIDATION,
-              suggestions: ['Pass --header="Accept: application/json".'],
-            });
+          const headerName = rawHeader.slice(0, Math.max(colonIdx, 0)).trim();
+          if (!headerName) {
+            throw invalidOption(
+              `Invalid --header value "${rawHeader}". Expected "Name: Value".`,
+              'Pass --header="Accept: application/json".'
+            );
           }
-          options.requestHeaders[headerName.toLowerCase()] = headerVal;
+          options.requestHeaders[headerName.toLowerCase()] = rawHeader.slice(colonIdx + 1).trim();
           break;
         }
-        case 'data':
-          options.data = nextValue();
-          break;
         case 'verify-status': {
           const code = Number(nextValue());
           if (!Number.isInteger(code) || code < 100 || code > 599) {
-            throw new PlaygroundError(`Invalid HTTP status code: ${code}`, {
-              code: 'invalid_option',
-              exitCode: EXIT_CODES.VALIDATION,
-              suggestions: ['Pass an HTTP status code between 100 and 599 (e.g. --verify-status=200).'],
-            });
+            throw invalidOption(
+              `Invalid HTTP status code: ${code}`,
+              'Pass an HTTP status code between 100 and 599 (e.g. --verify-status=200).'
+            );
           }
           options.verifyStatus = code;
           break;
@@ -553,13 +446,11 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
         case 'verbosity': {
           const level = nextValue().toLowerCase();
           if (!VERBOSITY_LEVELS.includes(level)) {
-            throw new PlaygroundError(
-              `Invalid verbosity "${level}". Expected one of: ${VERBOSITY_LEVELS.join(', ')}`,
-              {
-                code: 'invalid_verbosity',
-                exitCode: EXIT_CODES.VALIDATION,
-                suggestions: [`Use one of: ${VERBOSITY_LEVELS.join(', ')}`],
-              }
+            const expected = VERBOSITY_LEVELS.join(', ');
+            throw invalidOption(
+              `Invalid verbosity "${level}". Expected one of: ${expected}`,
+              `Use one of: ${expected}`,
+              'invalid_verbosity'
             );
           }
           options.verbosity = level;
@@ -596,32 +487,36 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
   return { command, subcommand, cms, cmsVersion, options, passthrough };
 }
 
-function resolveMaybeUrl(value, baseDir) {
-  if (!value) {
-    return null;
-  }
-
-  if (/^https?:\/\//i.test(value)) {
-    return value;
-  }
-
-  return resolve(baseDir, value);
-}
-
-function resolveAutoMountPath(autoMount, baseDir) {
-  if (!autoMount) {
-    return null;
-  }
-
-  if (autoMount === true) {
-    return baseDir;
-  }
-
-  return resolve(baseDir, autoMount);
-}
-
 function emitJson(data) {
   console.log(JSON.stringify({ data }));
+}
+
+/**
+ * Runs `task`, then closes the reporter's current progress line as done or failed.
+ */
+async function withProgress(reporter, task) {
+  let result;
+  try {
+    result = await task();
+  } catch (error) {
+    reporter.fail();
+    throw error;
+  }
+  reporter.stop();
+  return result;
+}
+
+function assertSupportedPhp(adapter, phpVersion, recovery) {
+  if (!adapter.supportedPhp || adapter.supportedPhp.includes(phpVersion)) {
+    return;
+  }
+  const supported = adapter.supportedPhp.join(', ');
+  throw new PlaygroundError(`${adapter.label} does not support PHP ${phpVersion}. Supported: ${supported}`, {
+    code: 'invalid_php_version',
+    exitCode: EXIT_CODES.VALIDATION,
+    recovery,
+    suggestions: [`Supported PHP versions for ${adapter.label}: ${supported}`],
+  });
 }
 
 /**
@@ -649,23 +544,17 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   const baseDir = options.cwd ?? resolve(cwd);
   const effectiveQuiet = options.quiet || options.json;
-  const ui = createUi({
-    env,
-    stream: process.stdout,
-    noColor: options.noColor,
-    agentMode: options.agentMode,
-    quiet: effectiveQuiet,
-    verbosity: options.verbosity,
-  });
-  const createStderrUi = () =>
+  const createUiFor = (stream) =>
     createUi({
       env,
-      stream: process.stderr,
+      stream,
       noColor: options.noColor,
       agentMode: options.agentMode,
       quiet: effectiveQuiet,
       verbosity: options.verbosity,
     });
+  const ui = createUiFor(process.stdout);
+  const logLine = effectiveQuiet ? () => {} : (line) => console.log(line);
 
   if (options.help || !command) {
     const cliMap = buildCliMap();
@@ -716,7 +605,6 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'map') {
     await ensureAllBuiltinAdapters();
-    const { buildCliMap, buildCliPaths } = await import('./map.js');
     const cliMap = buildCliMap();
 
     if (options.paths) {
@@ -744,16 +632,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
     if (options.json) {
       emitJson({
-        adapters: adapters.map((adapter) => ({
-          name: adapter.name,
-          aliases: adapter.aliases ?? [],
-          label: adapter.label,
-          defaultVersion: adapter.defaultVersion ?? null,
-          defaultPhp: adapter.defaultPhp ?? null,
-          supportedPhp: adapter.supportedPhp ?? [],
-          adminPath: adapter.adminPath ?? '/',
-          cliEntrypoint: adapter.cliEntrypoint ?? null,
-        })),
+        adapters: adapters.map(describeAdapter),
       });
     } else {
       console.log(ui.renderList(adapters));
@@ -836,7 +715,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       force: options.force,
       projectDir: baseDir,
       ...(options.json || options.agentMode ? { isInteractive: false } : {}),
-      log: effectiveQuiet ? () => {} : (line) => console.log(line),
+      log: logLine,
     });
 
     if (result.cancelled) {
@@ -867,7 +746,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     const result = await initAgentsFile({
       projectDir: baseDir,
       dryRun: options.dryRun,
-      log: effectiveQuiet ? () => {} : (line) => console.log(line),
+      log: logLine,
     });
 
     if (options.json) {
@@ -917,10 +796,11 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   const cfg = projectConfig?.config ?? {};
   const cfgDir = projectConfig?.dir ?? baseDir;
 
-  const envCmsRaw = typeof env?.CMS_PLAYGROUND_CMS === 'string' ? env.CMS_PLAYGROUND_CMS.trim() : '';
-  const envVersionRaw = typeof env?.CMS_PLAYGROUND_VERSION === 'string' ? env.CMS_PLAYGROUND_VERSION.trim() : '';
-  const envPhpRaw = typeof env?.CMS_PLAYGROUND_PHP === 'string' ? env.CMS_PLAYGROUND_PHP.trim() : '';
-  const envBlueprintRaw = typeof env?.CMS_PLAYGROUND_BLUEPRINT === 'string' ? env.CMS_PLAYGROUND_BLUEPRINT.trim() : '';
+  const readEnv = (name) => (typeof env?.[name] === 'string' ? env[name].trim() : '');
+  const envCmsRaw = readEnv('CMS_PLAYGROUND_CMS');
+  const envVersionRaw = readEnv('CMS_PLAYGROUND_VERSION');
+  const envPhpRaw = readEnv('CMS_PLAYGROUND_PHP');
+  const envBlueprintRaw = readEnv('CMS_PLAYGROUND_BLUEPRINT');
 
   const normalizeCmsName = (name) =>
     builtinAliases[String(name ?? '').toLowerCase()] ?? getAdapter(name)?.name ?? null;
@@ -983,40 +863,64 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     ? resolve(baseDir, options.site)
     : (cfg.site ? resolve(cfgDir, cfg.site) : null);
 
-  const resolvedBlueprint = options.blueprint
-    ? resolveMaybeUrl(options.blueprint, baseDir)
-    : envBlueprintRaw
-      ? resolveMaybeUrl(envBlueprintRaw, baseDir)
-      : (cfg.blueprint ? resolveMaybeUrl(cfg.blueprint, cfgDir) : null);
+  const resolvedBlueprint =
+    resolveMaybeUrl(options.blueprint || envBlueprintRaw, baseDir) ?? resolveMaybeUrl(cfg.blueprint, cfgDir);
 
   const resolvedOutput = options.output ? resolve(baseDir, options.output) : null;
-  const resolvedAutoMount = options.autoMount
-    ? resolveAutoMountPath(options.autoMount, baseDir)
-    : (cfg.autoMount ? resolveAutoMountPath(cfg.autoMount, cfgDir) : null);
+  const resolvedAutoMount =
+    resolveAutoMount(options.autoMount, baseDir) ?? resolveAutoMount(cfg.autoMount, cfgDir);
   const effectiveMountsBeforeInstall = [...(cfg.mountsBeforeInstall ?? []), ...options.mountsBeforeInstall];
   const effectiveMounts = [...(cfg.mounts ?? []), ...options.mounts];
   const effectiveRemoteMount = options.remoteMount ?? cfg.remoteMount ?? null;
   const effectiveRemoteBranch = options.remoteBranch ?? cfg.remoteBranch ?? null;
-  const effectiveTarget = options.targetExplicit ? options.target : (cfg.publishTarget ?? options.target);
-  const effectiveSpace = options.space ?? cfg.publishSpace ?? null;
-  const effectiveTeam = options.team ?? cfg.publishTeam ?? null;
-  const effectiveAccess = options.access ?? cfg.publishAccess ?? null;
 
   const adapter = await ensureBuiltinAdapter(resolvedCms);
+
+  const siteOptions = {
+    adapter,
+    version: resolvedCmsVersion,
+    phpVersion: effectivePhpOption,
+    site: resolvedSite,
+    reset: options.reset,
+    mountsBeforeInstall: effectiveMountsBeforeInstall,
+    mounts: effectiveMounts,
+    autoMount: resolvedAutoMount,
+    blueprintSource: resolvedBlueprint,
+    verbosity: options.verbosity,
+    quiet: effectiveQuiet,
+  };
+
+  const publishOptions = {
+    target: options.targetExplicit ? options.target : (cfg.publishTarget ?? options.target),
+    baseUrl: options.baseUrl,
+    clean: options.clean,
+    maxPages: options.maxPages,
+    exclude: options.exclude,
+    space: options.space ?? cfg.publishSpace ?? null,
+    team: options.team ?? cfg.publishTeam ?? null,
+    access: options.access ?? cfg.publishAccess ?? null,
+    branch: effectiveRemoteBranch,
+    message: options.message,
+    dryRun: options.dryRun,
+  };
+
+  const printHeader = (action) => {
+    if (!effectiveQuiet) {
+      console.log(
+        ui.renderCmsHeader({
+          adapter,
+          action,
+          version: resolvedCmsVersion ?? adapter.defaultVersion,
+          phpVersion: effectivePhpOption ?? adapter.defaultPhp,
+        })
+      );
+    }
+  };
 
   if (command === 'start') {
     if (options.dryRun) {
       const effectivePhp = String(effectivePhpOption ?? adapter.defaultPhp ?? '8.4');
-      if (adapter.supportedPhp && !adapter.supportedPhp.includes(effectivePhp)) {
-        throw new PlaygroundError(
-          `${adapter.label} does not support PHP ${effectivePhp}. Supported: ${adapter.supportedPhp.join(', ')}`,
-          {
-            code: 'invalid_php_version',
-            exitCode: EXIT_CODES.VALIDATION,
-            suggestions: [`Supported PHP versions for ${adapter.label}: ${adapter.supportedPhp.join(', ')}`],
-          }
-        );
-      }
+      assertSupportedPhp(adapter, effectivePhp);
 
       let detectedAutoMount = null;
       if (resolvedAutoMount) {
@@ -1097,53 +1001,28 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
           outputDir: typeof options.publishStatic === 'string'
             ? resolve(baseDir, options.publishStatic)
             : (resolvedOutput ?? resolve(baseDir, './dist')),
-          target: effectiveTarget,
-          baseUrl: options.baseUrl,
-          clean: options.clean,
-          maxPages: options.maxPages,
-          exclude: options.exclude,
-          space: effectiveSpace,
-          team: effectiveTeam,
-          access: effectiveAccess,
-          branch: effectiveRemoteBranch,
-          message: options.message,
-          dryRun: options.dryRun,
+          ...publishOptions,
         }
       : null;
 
     const bootStarted = performance.now();
     const reporter = ui.createProgressReporter();
-    let instance;
-    try {
-      instance = await startPlayground({
-        adapter,
-        version: resolvedCmsVersion,
-        phpVersion: effectivePhpOption,
+    const instance = await withProgress(reporter, () =>
+      startPlayground({
+        ...siteOptions,
         port: effectivePortOption,
         autoPortFallback: !options.portExplicit,
         host: effectiveHostOption,
-        site: resolvedSite,
-        reset: options.reset,
-        mountsBeforeInstall: effectiveMountsBeforeInstall,
-        mounts: effectiveMounts,
-        autoMount: resolvedAutoMount,
         remoteMount: effectiveRemoteMount,
         remoteBranch: effectiveRemoteBranch,
         syncOnExit: options.syncOnExit,
-        blueprintSource: resolvedBlueprint,
         publishStatic: publishStaticConfig,
         autoLogin: options.login,
         workers: options.workers,
-        verbosity: options.verbosity,
-        quiet: effectiveQuiet,
-        log: effectiveQuiet ? () => {} : reporter.log,
-      });
-    } catch (error) {
-      reporter.fail();
-      throw error;
-    }
+        log: reporter.log,
+      })
+    );
     const durationMs = performance.now() - bootStarted;
-    reporter.stop();
 
     const startReceipt = {
       url: instance.url,
@@ -1173,11 +1052,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       }
     };
     if (readyFilePath) {
-      const readyDir = dirname(readyFilePath);
-      mkdirSync(readyDir, { recursive: true });
-      const tmpReadyPath = join(readyDir, `.cms-pg-ready-${process.pid}-${Date.now()}.tmp`);
-      writeFileSync(tmpReadyPath, `${JSON.stringify(startReceipt, null, 2)}\n`, 'utf8');
-      renameSync(tmpReadyPath, readyFilePath);
+      writeFileAtomic(readyFilePath, `${JSON.stringify(startReceipt, null, 2)}\n`);
       process.once('exit', cleanupReadyFile);
     }
 
@@ -1251,17 +1126,11 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       const effectiveVersion =
         resolvedCmsVersion ?? blueprint?.preferredVersions?.[adapter.name] ?? adapter.defaultVersion ?? null;
 
-      if (adapter.supportedPhp && !adapter.supportedPhp.includes(effectivePhp)) {
-        throw new PlaygroundError(
-          `${adapter.label} does not support PHP ${effectivePhp}. Supported: ${adapter.supportedPhp.join(', ')}`,
-          {
-            code: 'invalid_php_version',
-            exitCode: EXIT_CODES.VALIDATION,
-            recovery: `cms-playground run-blueprint --${adapter.name} --php=${adapter.defaultPhp ?? adapter.supportedPhp[0]} --blueprint=${options.blueprint}`,
-            suggestions: [`Supported PHP versions for ${adapter.label}: ${adapter.supportedPhp.join(', ')}`],
-          }
-        );
-      }
+      assertSupportedPhp(
+        adapter,
+        effectivePhp,
+        `cms-playground run-blueprint --${adapter.name} --php=${adapter.defaultPhp ?? adapter.supportedPhp?.[0]} --blueprint=${options.blueprint}`
+      );
 
       validateBlueprintSteps(blueprint, {
         adapterSteps: adapter.blueprintSteps ?? {},
@@ -1295,38 +1164,13 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
     const { runBlueprintHeadless } = await import('@cms-playground/core/server');
     const started = performance.now();
-    if (!effectiveQuiet && resolvedBlueprint) {
-      console.log(
-        ui.renderCmsHeader({
-          adapter,
-          action: 'Running blueprint',
-          version: resolvedCmsVersion ?? adapter.defaultVersion,
-          phpVersion: effectivePhpOption ?? adapter.defaultPhp,
-        })
-      );
+    if (resolvedBlueprint) {
+      printHeader('Running blueprint');
     }
     const reporter = ui.createProgressReporter();
-    let result;
-    try {
-      result = await runBlueprintHeadless({
-        adapter,
-        blueprintSource: resolvedBlueprint,
-        version: resolvedCmsVersion,
-        phpVersion: effectivePhpOption,
-        site: resolvedSite,
-        reset: options.reset,
-        mountsBeforeInstall: effectiveMountsBeforeInstall,
-        mounts: effectiveMounts,
-        autoMount: resolvedAutoMount,
-        verbosity: options.verbosity,
-        quiet: effectiveQuiet,
-        log: effectiveQuiet ? () => {} : reporter.log,
-      });
-    } catch (error) {
-      reporter.fail();
-      throw error;
-    }
-    reporter.stop();
+    const result = await withProgress(reporter, () =>
+      runBlueprintHeadless({ ...siteOptions, log: reporter.log })
+    );
     const durationMs = performance.now() - started;
 
     if (options.json) {
@@ -1348,39 +1192,13 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   if (command === 'build-snapshot') {
     const { buildSnapshot } = await import('@cms-playground/core/server');
     const started = performance.now();
-    if (!effectiveQuiet && resolvedOutput) {
-      console.log(
-        ui.renderCmsHeader({
-          adapter,
-          action: 'Building snapshot',
-          version: resolvedCmsVersion ?? adapter.defaultVersion,
-          phpVersion: effectivePhpOption ?? adapter.defaultPhp,
-        })
-      );
+    if (resolvedOutput) {
+      printHeader('Building snapshot');
     }
     const reporter = ui.createProgressReporter();
-    let result;
-    try {
-      result = await buildSnapshot({
-        adapter,
-        outputPath: resolvedOutput,
-        blueprintSource: resolvedBlueprint,
-        version: resolvedCmsVersion,
-        phpVersion: effectivePhpOption,
-        site: resolvedSite,
-        reset: options.reset,
-        mountsBeforeInstall: effectiveMountsBeforeInstall,
-        mounts: effectiveMounts,
-        autoMount: resolvedAutoMount,
-        verbosity: options.verbosity,
-        quiet: effectiveQuiet,
-        log: effectiveQuiet ? () => {} : reporter.log,
-      });
-    } catch (error) {
-      reporter.fail();
-      throw error;
-    }
-    reporter.stop();
+    const result = await withProgress(reporter, () =>
+      buildSnapshot({ ...siteOptions, outputPath: resolvedOutput, log: reporter.log })
+    );
     const durationMs = performance.now() - started;
 
     if (options.json) {
@@ -1408,52 +1226,18 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         ? resolve(baseDir, options.publishStatic)
         : resolve(baseDir, './dist'));
 
-    if (!effectiveQuiet) {
-      console.log(
-        ui.renderCmsHeader({
-          adapter,
-          action: 'Publishing static site',
-          version: resolvedCmsVersion ?? adapter.defaultVersion,
-          phpVersion: effectivePhpOption ?? adapter.defaultPhp,
-        })
-      );
-    }
+    printHeader('Publishing static site');
     const reporter = ui.createProgressReporter();
-    let result;
-    try {
-      result = await publishStatic({
-        adapter,
+    const result = await withProgress(reporter, () =>
+      publishStatic({
+        ...siteOptions,
+        ...publishOptions,
         outputDir,
-        target: effectiveTarget,
-        baseUrl: options.baseUrl,
-        clean: options.clean,
-        maxPages: options.maxPages,
-        exclude: options.exclude,
         remoteMount: effectiveRemoteMount,
         remoteBranch: effectiveRemoteBranch,
-        space: effectiveSpace,
-        team: effectiveTeam,
-        access: effectiveAccess,
-        branch: effectiveRemoteBranch,
-        message: options.message,
-        dryRun: options.dryRun,
-        blueprintSource: resolvedBlueprint,
-        version: resolvedCmsVersion,
-        phpVersion: effectivePhpOption,
-        site: resolvedSite,
-        reset: options.reset,
-        mountsBeforeInstall: effectiveMountsBeforeInstall,
-        mounts: effectiveMounts,
-        autoMount: resolvedAutoMount,
-        verbosity: options.verbosity,
-        quiet: effectiveQuiet,
-        log: effectiveQuiet ? () => {} : reporter.log,
-      });
-    } catch (error) {
-      reporter.fail();
-      throw error;
-    }
-    reporter.stop();
+        log: reporter.log,
+      })
+    );
 
     if (options.json) {
       emitJson({
@@ -1494,7 +1278,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         console.log(ui.palette.yellow(warnLine));
       }
       if (result.errors?.length > 0) {
-        const stderrUi = createStderrUi();
+        const stderrUi = createUiFor(process.stderr);
         console.error(stderrUi.palette.red(`Crawl errors: ${result.errors.length} broken internal link(s) detected:`));
         for (const err of result.errors.slice(0, 10)) {
           const from = err.referrer ? ` (from ${err.referrer})` : '';
@@ -1523,20 +1307,10 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
     const { syncRemoteSite } = await import('@cms-playground/core/server');
     const started = performance.now();
-    if (!effectiveQuiet) {
-      console.log(
-        ui.renderCmsHeader({
-          adapter,
-          action: `Syncing (${options.direction})`,
-          version: resolvedCmsVersion ?? adapter.defaultVersion,
-          phpVersion: effectivePhpOption ?? adapter.defaultPhp,
-        })
-      );
-    }
+    printHeader(`Syncing (${options.direction})`);
     const reporter = ui.createProgressReporter();
-    let result;
-    try {
-      result = await syncRemoteSite({
+    const result = await withProgress(reporter, () =>
+      syncRemoteSite({
         adapter,
         remoteMount: effectiveRemoteMount,
         remoteBranch: effectiveRemoteBranch,
@@ -1547,29 +1321,18 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         message: options.message,
         verbosity: options.verbosity,
         quiet: effectiveQuiet,
-        log: effectiveQuiet ? () => {} : reporter.log,
-      });
-    } catch (error) {
-      reporter.fail();
-      throw error;
-    }
-    reporter.stop();
+        log: reporter.log,
+      })
+    );
     const durationMs = performance.now() - started;
 
     if (options.json) {
       emitJson(result);
     } else if (!options.quiet) {
-      const dirLabel = result?.direction ?? options.direction;
-      const remoteLabel = result.location.formatted;
-      const drySuffix = result?.dryRun ?? options.dryRun ? ' (dry run)' : '';
-      const summary = `Sync ${dirLabel} completed for ${remoteLabel}${drySuffix}.`;
+      const drySuffix = options.dryRun ? ' (dry run)' : '';
+      const summary = `Sync ${options.direction} completed for ${result.location.formatted}${drySuffix}.`;
       console.log(`${ui.palette.green(summary)} ${ui.palette.dim(`(${ui.formatDuration(durationMs)})`)}`);
-      if (result?.status) {
-        console.log(`  ${ui.palette.dim('Status:')} ${result.status}`);
-      }
-      if (result?.commitId) {
-        console.log(`  ${ui.palette.dim('Commit:')} ${result.commitId}`);
-      }
+      console.log(`  ${ui.palette.dim('Status:')} ${result.status}`);
     }
 
     return EXIT_CODES.OK;
@@ -1577,30 +1340,10 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'cli') {
     const { runCmsCli } = await import('@cms-playground/core/server');
-    const stderrReporter = createStderrUi().createProgressReporter();
-    let cliResult;
-    try {
-      cliResult = await runCmsCli({
-        adapter,
-        args: passthrough,
-        site: resolvedSite,
-        reset: options.reset,
-        version: resolvedCmsVersion,
-        phpVersion: effectivePhpOption,
-        mountsBeforeInstall: effectiveMountsBeforeInstall,
-        mounts: effectiveMounts,
-        autoMount: resolvedAutoMount,
-        blueprintSource: resolvedBlueprint,
-        verbosity: options.verbosity,
-        quiet: effectiveQuiet,
-        log: effectiveQuiet ? () => {} : stderrReporter.log,
-      });
-    } catch (error) {
-      stderrReporter.fail();
-      throw error;
-    }
-    stderrReporter.stop();
-    const { exitCode, stdout, stderr, version, phpVersion } = cliResult;
+    const reporter = createUiFor(process.stderr).createProgressReporter();
+    const { exitCode, stdout, stderr, version, phpVersion } = await withProgress(reporter, () =>
+      runCmsCli({ ...siteOptions, args: passthrough, log: reporter.log })
+    );
 
     if (options.json) {
       emitJson({
@@ -1626,40 +1369,23 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'fetch') {
     const { fetchPlaygroundPage } = await import('./fetch.js');
-    const stderrReporter = createStderrUi().createProgressReporter();
-    let fetched;
-    try {
-      fetched = await fetchPlaygroundPage({
-        adapter,
+    const reporter = createUiFor(process.stderr).createProgressReporter();
+    const { result, bodyText } = await withProgress(reporter, () =>
+      fetchPlaygroundPage({
+        ...siteOptions,
         path: subcommand ?? '/',
         method: options.method,
         requestHeaders: options.requestHeaders,
         requestBody: options.data,
-        version: resolvedCmsVersion,
-        phpVersion: effectivePhpOption,
-        site: resolvedSite,
-        reset: options.reset,
-        mountsBeforeInstall: effectiveMountsBeforeInstall,
-        mounts: effectiveMounts,
-        autoMount: resolvedAutoMount,
-        blueprintSource: resolvedBlueprint,
-        verbosity: options.verbosity,
-        quiet: effectiveQuiet,
-        showStatus: options.status,
         showHeaders: options.headers,
         showBody: options.body,
         summary: options.summary,
         outputPath: resolvedOutput,
         verifyStatus: options.verifyStatus,
         failOnPhpError: options.failOnPhpError,
-        log: effectiveQuiet ? () => {} : stderrReporter.log,
-      });
-    } catch (error) {
-      stderrReporter.fail();
-      throw error;
-    }
-    stderrReporter.stop();
-    const { result, bodyText } = fetched;
+        log: reporter.log,
+      })
+    );
 
     if (options.json) {
       emitJson(result);
@@ -1700,13 +1426,4 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
     return EXIT_CODES.OK;
   }
-
-  throw new PlaygroundError(
-    `Unknown command "${command}". Run "cms-playground --help" for usage.`,
-    {
-      code: 'unknown_command',
-      exitCode: EXIT_CODES.VALIDATION,
-      recovery: 'cms-playground --help',
-    }
-  );
 }

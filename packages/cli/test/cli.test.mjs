@@ -249,7 +249,7 @@ describe('@cms-playground/cli run() command dispatch', () => {
     await assert.rejects(() => run(['cli', '--wp']), /does not define a CLI entrypoint/);
   });
 
-  it('dispatches run-blueprint against a local --site and respects --quiet', async () => {
+  it('dispatches run-blueprint against a local --site and prints a summary unless --quiet is set', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-cli-run-'));
     try {
       writeFileSync(join(workDir, 'wp-config.php'), "<?php\ndefine('WP_DEBUG', false);\n");
@@ -267,6 +267,12 @@ describe('@cms-playground/cli run() command dispatch', () => {
       assert.equal(result, 0);
       assert.equal(output, '');
       assert.equal(readFileSync(join(workDir, 'created.txt'), 'utf8'), 'via-cli-run');
+
+      const normal = await captureLogs(() =>
+        run(['run-blueprint', '--wp', `--site=${workDir}`, `--blueprint=${bpPath}`, '--verbosity=normal'], { env: {} })
+      );
+      assert.equal(normal.result, 0);
+      assert.match(normal.output, /Ran 1 blueprint step\(s\) on WordPress/);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
