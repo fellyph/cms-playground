@@ -257,16 +257,19 @@ describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacef
       return { status: response.status, ...(await response.json()) };
     };
 
-    for (const body of ['{', 'null', '[]', '"push"', '{"force":"false"}', '{"dryRun":"false"}', '{"dryRun":1}']) {
+    for (const body of ['{', 'null', '[]', '"push"', '{"force":"false"}', '{"force":null}', '{"dryRun":"false"}', '{"dryRun":1}',
+      '{"dryRun":null}']) {
       const rejected = await sync(body);
       assert.equal(rejected.status, 400, body);
       assert.equal(rejected.ok, false);
       assert.equal(rejected.code, 'invalid_sync_request');
     }
-    assert.equal((await sync('{"direction":"sideways"}')).code, 'invalid_sync_direction');
+    for (const body of ['{"direction":"sideways"}', '{"direction":null}']) {
+      assert.equal((await sync(body)).code, 'invalid_sync_direction');
+    }
     assert.equal(existsSync(store), false);
 
-    assert.equal((await sync('{"dryRun":true,"force":null}')).dryRun, true);
+    assert.equal((await sync('{"dryRun":true,"message":null}')).dryRun, true);
     assert.equal(existsSync(store), false);
     const pushed = await fetch(instance.syncUrl, { method: 'POST' });
     assert.equal((await pushed.json()).status, 'pushed');

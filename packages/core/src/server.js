@@ -784,18 +784,14 @@ function parseSyncRequest(rawBody) {
     throw invalidRequest('The request body must be a JSON object');
   }
 
-  const options = {
-    direction: body.direction ?? 'push',
-    force: body.force ?? false,
-    dryRun: body.dryRun ?? false,
-    message: body.message ?? null,
-  };
-  for (const name of ['force', 'dryRun']) {
-    if (typeof options[name] !== 'boolean') {
+  // Only an absent field takes its default. A null flag is an error, because a null dryRun must not push.
+  const { direction = 'push', force = false, dryRun = false, message = null } = body;
+  for (const [name, value] of Object.entries({ force, dryRun })) {
+    if (typeof value !== 'boolean') {
       throw invalidRequest(`"${name}" must be true or false`);
     }
   }
-  return options;
+  return { direction, force, dryRun, message };
 }
 
 /**
