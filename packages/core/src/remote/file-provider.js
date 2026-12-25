@@ -3,12 +3,12 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { EXIT_CODES, PlaygroundError } from '../errors.js';
+import { writeFileAtomic } from '../files.js';
 import {
   STATE_MANIFEST_FILENAME,
   removeDeletedStateFiles,
   resolveSafePath,
   sha256File,
-  writeFileAtomic,
 } from './state.js';
 
 function resolveBranchRoot(location) {

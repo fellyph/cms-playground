@@ -16,7 +16,8 @@ import { dirname, join, resolve } from 'node:path';
 import { loadBlueprint, runBlueprint, validateBlueprintSteps } from './blueprints.js';
 import { getCacheDir } from './cache.js';
 import { EXIT_CODES, PlaygroundError, classifyError } from './errors.js';
-import { createOverlayFsMountHandler, removeDirForce } from './overlay-fs.js';
+import { removeDirForce } from './files.js';
+import { createOverlayFsMountHandler } from './overlay-fs.js';
 import {
   commitPreparedSite,
   createPreparedStagingDir,

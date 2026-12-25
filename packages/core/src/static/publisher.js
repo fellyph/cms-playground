@@ -1,35 +1,9 @@
 // Pluggable static publisher registry and built-in local directory publisher.
 
-import { randomBytes } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmdirSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { writeFileAtomic } from '../files.js';
 import { MANIFEST_FILENAME, computeManifestDiff } from './manifest.js';
-
-function writeFileAtomic(destPath, data, encoding) {
-  const tmpPath = `${destPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    if (encoding) {
-      writeFileSync(tmpPath, data, encoding);
-    } else {
-      writeFileSync(tmpPath, data);
-    }
-    renameSync(tmpPath, destPath);
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {}
-    throw error;
-  }
-}
 
 const publishers = new Map();
 
@@ -125,7 +99,6 @@ export const localPublisher = {
 
     for (const [relPath, entry] of files.entries()) {
       const dest = resolveInside(outputDir, relPath);
-      mkdirSync(dirname(dest), { recursive: true });
       const bytes = entry.body instanceof Uint8Array ? entry.body : new Uint8Array(entry.body);
       writeFileAtomic(dest, bytes);
       filesWritten++;

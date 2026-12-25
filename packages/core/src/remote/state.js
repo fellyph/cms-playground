@@ -1,20 +1,18 @@
 // CMS remote state scanning, manifest hashing, diffing, SQLite WAL checkpointing, and safe file ops.
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmdirSync,
   unlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { basename, dirname, posix, relative, resolve, sep } from 'node:path';
 import { EXIT_CODES, PlaygroundError } from '../errors.js';
+import { writeFileAtomic } from '../files.js';
 
 export const STATE_MANIFEST_FILENAME = '.cms-playground-state.json';
 export const REMOTE_META_FILENAME = '.cms-playground-remote.json';
@@ -72,27 +70,6 @@ export function resolveSafePath(rootDir, relPath) {
   }
 
   return abs;
-}
-
-/**
- * Atomically writes bytes or text to destPath using a sibling temp file + rename.
- */
-export function writeFileAtomic(destPath, data, encoding) {
-  mkdirSync(dirname(destPath), { recursive: true });
-  const tmpPath = `${destPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    if (encoding) {
-      writeFileSync(tmpPath, data, encoding);
-    } else {
-      writeFileSync(tmpPath, data);
-    }
-    renameSync(tmpPath, destPath);
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {}
-    throw error;
-  }
 }
 
 /**

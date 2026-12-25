@@ -1,24 +1,14 @@
 // Persistent prepared-site cache for instant ephemeral CMS boots via Copy-on-Write OverlayFS.
 
 import { randomBytes } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { removeDirForce } from './overlay-fs.js';
+import { makeTreeUserWritable, removeDirForce, writeFileAtomic } from './files.js';
 
 export const PREPARED_CACHE_SCHEMA_VERSION = 5;
 export const PREPARED_META_FILE = '.cms-playground-prepared.json';
-export const PREPARED_HOT_PACK_FILE = '.cms-playground-hot.pack';
+const PREPARED_HOT_PACK_FILE = '.cms-playground-hot.pack';
 
 const HOT_PACK_MAGIC = Buffer.from('CPHP', 'ascii');
 const MAX_HOT_PACK_BYTES = 48 * 1024 * 1024;
@@ -98,31 +88,6 @@ export function createPreparedStagingDir(cacheDir) {
   const stagingDir = join(parent, `.building-${process.pid}-${randomBytes(4).toString('hex')}`);
   mkdirSync(stagingDir, { recursive: true });
   return stagingDir;
-}
-
-function makeTreeUserWritable(dir) {
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    try {
-      const stat = lstatSync(current);
-      if (stat.isSymbolicLink()) {
-        continue;
-      }
-      if (stat.isDirectory()) {
-        if ((stat.mode & 0o700) !== 0o700) {
-          chmodSync(current, (stat.mode & 0o777) | 0o700);
-        }
-        for (const name of readdirSync(current)) {
-          stack.push(join(current, name));
-        }
-      } else if ((stat.mode & 0o600) !== 0o600) {
-        chmodSync(current, (stat.mode & 0o777) | 0o600);
-      }
-    } catch {
-      // Best-effort permission normalization.
-    }
-  }
 }
 
 /**
@@ -229,15 +194,10 @@ export function writeHotPack(preparedDir, recorder) {
   prefix.writeUInt32LE(headerBuf.length, 4);
 
   const fullBuf = Buffer.concat([prefix, headerBuf, ...chunks]);
-  const target = join(preparedDir, PREPARED_HOT_PACK_FILE);
-  const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
-    writeFileSync(tmp, fullBuf);
-    renameSync(tmp, target);
+    writeFileAtomic(join(preparedDir, PREPARED_HOT_PACK_FILE), fullBuf);
   } catch {
-    try {
-      removeDirForce(tmp);
-    } catch {}
+    // The pack only speeds up later boots.
   }
 }
 

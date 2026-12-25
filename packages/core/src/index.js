@@ -23,7 +23,8 @@ export {
   formatJsonPointer,
   toErrorPayload,
 } from './errors.js';
-export { createOverlayFsMountHandler, removeDirForce } from './overlay-fs.js';
+export { removeDirForce, writeFileAtomic } from './files.js';
+export { createOverlayFsMountHandler } from './overlay-fs.js';
 export {
   PREPARED_CACHE_SCHEMA_VERSION,
   PREPARED_META_FILE,
@@ -102,5 +103,4 @@ export {
   sha256File,
   spacefastProvider,
   unregisterRemoteProvider,
-  writeFileAtomic,
 } from './remote/index.js';

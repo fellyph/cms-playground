@@ -7,12 +7,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { EXIT_CODES, PlaygroundError } from '../errors.js';
+import { writeFileAtomic } from '../files.js';
 import {
   STATE_MANIFEST_FILENAME,
   copyStateFiles,
   resolveSafePath,
   sha256File,
-  writeFileAtomic,
 } from './state.js';
 
 const execFileAsync = promisify(nodeExecFile);

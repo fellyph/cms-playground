@@ -1,19 +1,10 @@
 // Local disk cache for downloaded CMS bundles and static assets.
 
-import { randomBytes } from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { EXIT_CODES, PlaygroundError } from './errors.js';
+import { writeFileAtomic } from './files.js';
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 60_000;
 const CACHE_BUCKET_RE = /^[a-z0-9][a-z0-9_-]*$/i;
@@ -231,7 +222,6 @@ export async function downloadToCache(
     return destination;
   }
 
-  mkdirSync(dirname(destination), { recursive: true });
   log(`Downloading ${url}`);
 
   let response;
@@ -265,18 +255,7 @@ export async function downloadToCache(
     );
   }
 
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const tmp = `${destination}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-
-  try {
-    writeFileSync(tmp, bytes);
-    renameSync(tmp, destination);
-  } catch (error) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {}
-    throw error;
-  }
+  writeFileAtomic(destination, new Uint8Array(await response.arrayBuffer()));
 
   return destination;
 }

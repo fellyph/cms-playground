@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { EXIT_CODES, PlaygroundError } from '../errors.js';
+import { writeFileAtomic } from '../files.js';
 import { resolveRemoteProvider } from './registry.js';
 import { formatRemoteLocation, parseRemoteMountSpec } from './spec.js';
 import {
@@ -16,7 +17,6 @@ import {
   resolveAdapterStatePaths,
   resolveSafePath,
   sha256File,
-  writeFileAtomic,
 } from './state.js';
 
 function pullConflict(message) {

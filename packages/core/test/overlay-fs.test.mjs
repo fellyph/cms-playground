@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { DOCUMENT_ROOT, bootPhp, runPhpCode } from '../src/index.js';
-import { createOverlayFsMountHandler, removeDirForce } from '../src/overlay-fs.js';
+import { DOCUMENT_ROOT, bootPhp, removeDirForce, runPhpCode } from '../src/index.js';
+import { createOverlayFsMountHandler } from '../src/overlay-fs.js';
 
 describe('@cms-playground/core overlay-fs', () => {
   it('reads lower files, isolates writes/deletes/renames/SQLite to upper, and leaves lower untouched', async () => {
