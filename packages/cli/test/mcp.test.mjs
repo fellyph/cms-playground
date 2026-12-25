@@ -703,4 +703,48 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
     };
     MCP_TOOLS.forEach((tool) => visit(tool.inputSchema));
   });
+
+  it('accepts object keys that shadow Object.prototype and still points at unknown ones', async () => {
+    const server = createMcpServer({
+      startPlaygroundImpl: async () => ({ url: 'http://127.0.0.1:8790', close: async () => {} }),
+      fetchImpl: async (_url, { headers }) => new Response(headers.toString),
+    });
+    const fetchPage = async (args) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'fetch_page', arguments: { cms: 'joomla', ...args } },
+      });
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    assert.equal((await fetchPage({ headers: { toString: 'abc', valueOf: 'def' } })).body, 'abc');
+    assert.equal((await fetchPage({ toString: 'abc' })).pointer, '/toString');
+  });
+
+  it('serves instances without runCli or publish from an injected startPlaygroundImpl', async () => {
+    let cliOptions;
+    const server = createMcpServer({
+      cwd: tmpdir(),
+      startPlaygroundImpl: async () => ({ version: '5.4', phpVersion: '8.4', url: 'http://127.0.0.1:8790', close: async () => {} }),
+      runCmsCliImpl: async (options) => {
+        cliOptions = options;
+        return { exitCode: 0, stdout: 'done', stderr: null };
+      },
+    });
+    const callTool = async (name, args) => {
+      const res = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    const { id } = await callTool('start_playground', { cms: 'joomla', site: 'my-site' });
+    const cli = await callTool('run_cms_cli', { id, args: ['user:list'] });
+    assert.deepEqual([cli.exitCode, cli.stdout, cli.stderr], [0, 'done', '']);
+    assert.deepEqual(
+      [cliOptions.adapter.name, cliOptions.args, cliOptions.site, cliOptions.version, cliOptions.phpVersion],
+      ['joomla', ['user:list'], join(tmpdir(), 'my-site'), '5.4', '8.4']
+    );
+    assert.equal((await callTool('publish_static', { id })).code, 'unsupported_operation');
+  });
 });

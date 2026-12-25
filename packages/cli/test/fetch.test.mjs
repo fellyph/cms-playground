@@ -21,16 +21,6 @@ afterEach(() => {
   }
 });
 
-function mockInstance(dispatch, onClose = () => {}) {
-  return {
-    url: 'http://127.0.0.1:9999',
-    version: '5.4',
-    phpVersion: '8.4',
-    dispatch,
-    close: async () => onClose(),
-  };
-}
-
 const mockAdapter = {
   name: 'joomla',
   label: 'Joomla',
@@ -89,31 +79,34 @@ describe('@cms-playground/cli fetch command', () => {
     const { result } = await fetchPlaygroundPage({
       adapter: mockAdapter,
       path: 'hello',
+      showStatus: true,
       showHeaders: true,
       outputPath: outFile,
       verifyStatus: 200,
       failOnPhpError: true,
       log: () => {},
-      startPlaygroundImpl: async () =>
-        mockInstance(
-          async ({ url }) => {
-            assert.equal(url, '/hello');
-            return {
-              status: 200,
-              headers: { 'Content-Type': ['text/html; charset=utf-8'] },
-              body: Buffer.from('<h1>OK</h1>'),
-            };
-          },
-          () => {
-            closed = true;
-          }
-        ),
+      startPlaygroundImpl: async () => ({
+        url: 'http://127.0.0.1:9999',
+        version: '5.4',
+        phpVersion: '8.4',
+        close: async () => {
+          closed = true;
+        },
+      }),
+      fetchImpl: async (url) => {
+        assert.equal(url, 'http://127.0.0.1:9999/hello');
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+          arrayBuffer: async () => Buffer.from('<h1>OK</h1>'),
+        };
+      },
     });
 
     assert.equal(closed, true);
     assert.equal(result.path, '/hello');
     assert.equal(result.status, 200);
-    assert.equal(result.statusText, 'OK');
     assert.equal(result.bytes, 11);
     assert.equal(result.output, outFile);
     assert.equal(result.headers['content-type'], 'text/html; charset=utf-8');
@@ -124,10 +117,14 @@ describe('@cms-playground/cli fetch command', () => {
 
   it('throws on --verify-status mismatch and --fail-on-php-error while still closing instance', async () => {
     let closeCount = 0;
-    const startWith = (response) => async () =>
-      mockInstance(async () => ({ headers: {}, ...response }), () => {
+    const makeStart = () => async () => ({
+      url: 'http://127.0.0.1:9999',
+      version: '5.4',
+      phpVersion: '8.4',
+      close: async () => {
         closeCount++;
-      });
+      },
+    });
 
     await assert.rejects(
       () =>
@@ -136,7 +133,13 @@ describe('@cms-playground/cli fetch command', () => {
           path: '/missing',
           verifyStatus: 200,
           log: () => {},
-          startPlaygroundImpl: startWith({ status: 404, body: Buffer.from('Not Found') }),
+          startPlaygroundImpl: makeStart(),
+          fetchImpl: async () => ({
+            status: 404,
+            statusText: 'Not Found',
+            headers: new Headers(),
+            arrayBuffer: async () => Buffer.from('Not Found'),
+          }),
         }),
       (err) => err.code === 'fetch_status_mismatch' && err.exitCode === EXIT_CODES.UNKNOWN
     );
@@ -149,9 +152,12 @@ describe('@cms-playground/cli fetch command', () => {
           verifyStatus: 200,
           failOnPhpError: true,
           log: () => {},
-          startPlaygroundImpl: startWith({
+          startPlaygroundImpl: makeStart(),
+          fetchImpl: async () => ({
             status: 200,
-            body: Buffer.from('Warning: Division by zero in /index.php on line 3'),
+            statusText: 'OK',
+            headers: new Headers(),
+            arrayBuffer: async () => Buffer.from('Warning: Division by zero in /index.php on line 3'),
           }),
         }),
       (err) => err.code === 'php_error_detected' && err.exitCode === EXIT_CODES.UNKNOWN
@@ -193,7 +199,7 @@ describe('@cms-playground/cli fetch command', () => {
     );
 
     let capturedStartOpts = null;
-    let capturedRequest = null;
+    let capturedFetchOpts = null;
 
     const { result, bodyText } = await fetchPlaygroundPage({
       adapter: mockAdapter,
@@ -207,51 +213,31 @@ describe('@cms-playground/cli fetch command', () => {
       log: () => {},
       startPlaygroundImpl: async (opts) => {
         capturedStartOpts = opts;
-        return mockInstance(async (request) => {
-          capturedRequest = request;
-          return {
-            status: 201,
-            headers: { 'content-type': ['application/json'] },
-            body: Buffer.from('{"created":true}'),
-          };
-        });
+        return {
+          url: 'http://127.0.0.1:9999',
+          version: '5.4',
+          phpVersion: '8.4',
+          close: async () => {},
+        };
+      },
+      fetchImpl: async (url, init) => {
+        capturedFetchOpts = { url, ...init };
+        return {
+          status: 201,
+          statusText: 'Created',
+          headers: new Headers({ 'content-type': 'application/json' }),
+          arrayBuffer: async () => Buffer.from('{"created":true}'),
+        };
       },
     });
 
     assert.equal(capturedStartOpts.reset, true);
-    assert.equal(capturedRequest.method, 'POST');
-    assert.equal(capturedRequest.headers['x-test'], 'one');
-    assert.equal(capturedRequest.headers.host, '127.0.0.1:9999');
-    assert.equal(capturedRequest.body.toString(), '{"name":"demo"}');
+    assert.equal(capturedFetchOpts.method, 'POST');
+    assert.equal(capturedFetchOpts.headers['x-test'], 'one');
+    assert.equal(capturedFetchOpts.body, '{"name":"demo"}');
     assert.equal(result.method, 'POST');
     assert.equal(result.body, '{"created":true}');
     assert.equal(bodyText, '{"created":true}');
-  });
-
-  it('follows same-origin redirects as GET and stops at an external location', async () => {
-    const requests = [];
-    const locations = { '/start': '/next?step=2', '/next?step=2': 'https://example.com/away' };
-    const { result } = await fetchPlaygroundPage({
-      adapter: mockAdapter,
-      path: '/start',
-      method: 'POST',
-      requestBody: 'a=1',
-      showHeaders: true,
-      log: () => {},
-      startPlaygroundImpl: async () =>
-        mockInstance(async ({ url, method, body }) => {
-          requests.push([method, url, body?.toString()]);
-          return { status: 302, headers: { location: [locations[url]] }, body: null };
-        }),
-    });
-
-    assert.deepEqual(requests, [
-      ['POST', '/start', 'a=1'],
-      ['GET', '/next?step=2', undefined],
-    ]);
-    assert.equal(result.status, 302);
-    assert.equal(result.headers.location, 'https://example.com/away');
-    assert.equal(result.bytes, 0);
   });
 
   it('summarizes HTML title and bounded excerpt via summarizeHtmlBody and --summary', async () => {
@@ -271,16 +257,72 @@ describe('@cms-playground/cli fetch command', () => {
       path: '/',
       summary: true,
       log: () => {},
-      startPlaygroundImpl: async () =>
-        mockInstance(async () => ({
-          status: 200,
-          headers: { 'content-type': ['text/html'] },
-          body: Buffer.from('<html><head><title>Test Page</title></head><body><p>Compact content</p></body></html>'),
-        })),
+      startPlaygroundImpl: async () => ({
+        url: 'http://127.0.0.1:9999',
+        version: '5.4',
+        phpVersion: '8.4',
+        close: async () => {},
+      }),
+      fetchImpl: async () => ({
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'text/html' }),
+        arrayBuffer: async () => Buffer.from('<html><head><title>Test Page</title></head><body><p>Compact content</p></body></html>'),
+      }),
     });
 
     assert.equal(result.title, 'Test Page');
     assert.equal(result.excerpt, 'Compact content');
     assert.equal(result.status, 200);
+  });
+
+  it('follows same-origin redirects in process as GET and stops at an external location', async () => {
+    const adapter = {
+      ...mockAdapter,
+      name: 'test-fetch-dispatch',
+      supportedPhp: ['8.4'],
+      resolveBundle: () => ({ version: '5.4' }),
+      configure({ php, documentRoot }) {
+        php.writeFile(
+          `${documentRoot}/index.php`,
+          `<?php
+          file_put_contents(__DIR__ . '/log.txt', $_SERVER['REQUEST_METHOD'] . ' ' . $_SERVER['REQUEST_URI'] . ' ' . file_get_contents('php://input') . "\\n", FILE_APPEND);
+          if ($_SERVER['REQUEST_URI'] === '/log') { readfile(__DIR__ . '/log.txt'); return; }
+          $next = ['/start' => '/next?step=2', '/next?step=2' => '/log', '/away' => 'https://example.com/'];
+          http_response_code(302);
+          header('Location: ' . $next[$_SERVER['REQUEST_URI']]);`
+        );
+      },
+      getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
+    };
+    const fetchPage = (options) => fetchPlaygroundPage({ adapter, quiet: true, log: () => {}, ...options });
+
+    const followed = await fetchPage({ path: '/start', method: 'POST', requestBody: 'a=1' });
+    assert.equal(followed.result.status, 200);
+    assert.equal(followed.bodyText, 'POST /start a=1\nGET /next?step=2 \nGET /log \n');
+
+    const external = await fetchPage({ path: '/away', showHeaders: true });
+    assert.equal(external.result.status, 302);
+    assert.equal(external.result.statusText, 'Found');
+    assert.equal(external.result.headers.location, 'https://example.com/');
+  });
+
+  it('uses the injected transport and returns the display options', async () => {
+    const page = await fetchPlaygroundPage({
+      adapter: mockAdapter,
+      showStatus: true,
+      showBody: true,
+      log: () => {},
+      startPlaygroundImpl: async () => ({
+        url: 'http://127.0.0.1:9999',
+        dispatch: () => assert.fail('dispatch must not run with an injected transport'),
+        close: async () => {},
+      }),
+      fetchImpl: async () => new Response('provided', { status: 207 }),
+    });
+    assert.deepEqual(
+      [page.result.status, page.bodyText, page.showStatus, page.showHeaders, page.showBody],
+      [207, 'provided', true, false, true]
+    );
   });
 });

@@ -484,6 +484,12 @@ export function createMcpServer(deps = {}) {
         };
         if (args.id) {
           const entry = requireInstance(args.id);
+          if (typeof entry.instance.publish !== 'function') {
+            throw new PlaygroundError(`Instance "${entry.id}" does not support publish_static.`, {
+              code: 'unsupported_operation',
+              exitCode: EXIT_CODES.VALIDATION,
+            });
+          }
           const published = await entry.instance.publish(publishOptions);
           const { manifest: _omitManifest, ...summary } = published;
           return { cms: entry.cms, ...summary };
@@ -546,10 +552,15 @@ export function createMcpServer(deps = {}) {
         }
         const cliArgs = args.args;
         const logs = [];
-        const report = ({ exitCode, stdout = '', stderr = '' }) => ({ exitCode, stdout, stderr, logs });
+        const report = (result) => ({
+          exitCode: result.exitCode,
+          stdout: result.stdout ?? '',
+          stderr: result.stderr ?? '',
+          logs,
+        });
+        const entry = args.id ? requireInstance(args.id) : null;
 
-        if (args.id) {
-          const entry = requireInstance(args.id);
+        if (entry) {
           if (args.cms) {
             const requested = requireAdapter(args.cms);
             if (requested.name !== entry.cms) {
@@ -564,18 +575,25 @@ export function createMcpServer(deps = {}) {
             }
           }
 
-          const result = await entry.instance.runCli(cliArgs);
-          const summary = `CLI ${entry.cms} ${cliArgs.join(' ')} (exit ${result.exitCode})`;
-          appendLog(logs, summary);
-          appendLog(entry.logs, summary);
-          return report(result);
+          if (typeof entry.instance.runCli === 'function') {
+            const result = await entry.instance.runCli(cliArgs);
+            const summary = `CLI ${entry.cms} ${cliArgs.join(' ')} (exit ${result.exitCode})`;
+            appendLog(logs, summary);
+            appendLog(entry.logs, summary);
+            return report(result);
+          }
         }
 
+        // An instance from an injected startPlaygroundImpl may have no runCli. Boot its site again for the command.
+        const options = siteOptions(args);
         return report(
           await runCmsCliImpl({
-            adapter: requireAdapter(args.cms),
+            adapter: requireAdapter(args.cms ?? entry?.cms),
             args: cliArgs,
-            ...siteOptions(args),
+            ...options,
+            site: options.site ?? entry?.site ?? null,
+            version: options.version ?? entry?.version ?? null,
+            phpVersion: options.phpVersion ?? entry?.phpVersion ?? null,
             log: (msg) => appendLog(logs, msg),
           })
         );

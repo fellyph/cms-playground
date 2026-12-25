@@ -38,9 +38,17 @@ async function dispatchWithRedirects(instance, initialPath, { method = 'GET', he
     const isRedirect =
       [301, 302, 303, 307, 308].includes(dispatched.status) && typeof headers.location === 'string' && headers.location.length > 0;
 
-    const nextUrl =
-      isRedirect && hops < MAX_REDIRECTS ? new URL(headers.location, `${origin.origin}${currentPath}`) : null;
-    if (nextUrl?.origin !== origin.origin) {
+    if (!isRedirect || hops === MAX_REDIRECTS) {
+      return {
+        status: dispatched.status,
+        statusText: STATUS_CODES[dispatched.status] ?? '',
+        headers,
+        rawBytes: Buffer.from(dispatched.body ?? []),
+      };
+    }
+
+    const nextUrl = new URL(headers.location, `${origin.origin}${currentPath}`);
+    if (nextUrl.origin !== origin.origin) {
       return {
         status: dispatched.status,
         statusText: STATUS_CODES[dispatched.status] ?? '',
@@ -125,6 +133,7 @@ export async function fetchPlaygroundPage({
   blueprintSource = null,
   verbosity = 'normal',
   quiet = false,
+  showStatus = false,
   showHeaders = false,
   showBody = false,
   summary = false,
@@ -133,6 +142,7 @@ export async function fetchPlaygroundPage({
   failOnPhpError = false,
   log = (msg) => console.error(msg),
   startPlaygroundImpl = startPlayground,
+  fetchImpl = globalThis.fetch,
 }) {
   const normalizedPath =
     typeof path === 'string' && path.length > 0
@@ -143,13 +153,15 @@ export async function fetchPlaygroundPage({
     Object.entries(requestHeaders ?? {}).map(([k, v]) => [String(k).toLowerCase(), String(v)])
   );
 
+  const useInProcessDispatch = startPlaygroundImpl === startPlayground && fetchImpl === globalThis.fetch;
+
   const instance = await startPlaygroundImpl({
     adapter,
     version,
     phpVersion,
-    port: 8790,
+    port: useInProcessDispatch ? 8790 : 0,
     host: '127.0.0.1',
-    listen: false,
+    ...(useInProcessDispatch ? { listen: false } : {}),
     site,
     reset,
     mountsBeforeInstall,
@@ -162,11 +174,31 @@ export async function fetchPlaygroundPage({
   });
 
   try {
-    const { status, statusText, rawBytes, headers } = await dispatchWithRedirects(instance, normalizedPath, {
-      method: normalizedMethod,
-      headers: sanitizedHeaders,
-      body: requestBody,
-    });
+    let status;
+    let statusText;
+    let rawBytes;
+    let headers;
+
+    if (useInProcessDispatch && typeof instance.dispatch === 'function') {
+      ({ status, statusText, rawBytes, headers } = await dispatchWithRedirects(instance, normalizedPath, {
+        method: normalizedMethod,
+        headers: sanitizedHeaders,
+        body: requestBody,
+      }));
+    } else {
+      const canSendBody =
+        !['GET', 'HEAD'].includes(normalizedMethod) && requestBody !== null && requestBody !== undefined;
+      const res = await fetchImpl(`${instance.url}${normalizedPath}`, {
+        method: normalizedMethod,
+        ...(Object.keys(sanitizedHeaders).length > 0 ? { headers: sanitizedHeaders } : {}),
+        ...(canSendBody ? { body: requestBody } : {}),
+      });
+      status = res.status;
+      statusText = res.statusText;
+      rawBytes = Buffer.from(await res.arrayBuffer());
+      headers = Object.fromEntries(res.headers.entries());
+    }
+
     const bodyText = rawBytes.toString('utf8');
     const phpErrors = extractPhpErrors(bodyText);
     const bodySummary = summary ? summarizeHtmlBody(bodyText) : null;
@@ -220,7 +252,7 @@ export async function fetchPlaygroundPage({
       );
     }
 
-    return { result, bodyText };
+    return { result, bodyText, showStatus, showHeaders, showBody };
   } finally {
     await instance.close();
   }

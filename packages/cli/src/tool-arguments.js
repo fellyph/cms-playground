@@ -21,11 +21,13 @@ function findViolation(schema, value, path = []) {
   if (schema.enum && !schema.enum.includes(value)) {
     return { path, reason: `expected one of: ${schema.enum.join(', ')}` };
   }
-  if (value < schema.minimum) {
-    return { path, reason: `expected at least ${schema.minimum}` };
-  }
-  if (value > schema.maximum) {
-    return { path, reason: `expected at most ${schema.maximum}` };
+  if (typeof value === 'number') {
+    if (value < schema.minimum) {
+      return { path, reason: `expected at least ${schema.minimum}` };
+    }
+    if (value > schema.maximum) {
+      return { path, reason: `expected at most ${schema.maximum}` };
+    }
   }
 
   if (typeof value !== 'object') {
