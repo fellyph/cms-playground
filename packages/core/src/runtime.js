@@ -128,17 +128,26 @@ export async function runPhpCode(php, code) {
 
 /**
  * Runs a PHP snippet with `data` available as `$data`, so values never have to be escaped into PHP source.
+ * Each call has its own input file, which is deleted even when PHP fails, because the data can hold passwords.
  */
 export async function runPhpWithData(php, data, code) {
-  php.writeFile('/tmp/cms-playground-data.json', JSON.stringify(data));
-  return await runPhpCode(
-    php,
-    `
-    $data = json_decode(file_get_contents('/tmp/cms-playground-data.json'), true);
-    unlink('/tmp/cms-playground-data.json');
-    ${code}
-    `
-  );
+  const tmpPath = `/tmp/data-${process.pid}-${randomBytes(6).toString('hex')}.json`;
+  php.writeFile(tmpPath, JSON.stringify(data));
+
+  try {
+    return await runPhpCode(
+      php,
+      `
+      $data = json_decode(file_get_contents(${phpSingleQuote(tmpPath)}), true);
+      unlink(${phpSingleQuote(tmpPath)});
+      ${code}
+      `
+    );
+  } finally {
+    if (php.fileExists(tmpPath)) {
+      php.unlink(tmpPath);
+    }
+  }
 }
 
 /**
