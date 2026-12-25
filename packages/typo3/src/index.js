@@ -7,13 +7,14 @@ import { basename, join, resolve } from 'node:path';
 import {
   DEFAULT_CMS_STATE_PATHS,
   DOCUMENT_ROOT,
-  extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
+  routeToIndexPhp,
   runPhpCode,
-  toCookieHeader,
+  runPhpWithData,
+  submitLoginForm,
 } from '@cms-playground/core';
 
 const TYPO3_VERSION_RE = /^(latest|default|[0-9]+(\.[0-9]+)*)$/;
@@ -89,12 +90,15 @@ function databaseStatePaths(path) {
   return [...paths.filter((path) => path !== 'var/sqlite'), database, database + '-wal'];
 }
 
-function typo3DbPathSnippet(rootExpr) {
+function hasSettings(php, documentRoot) {
+  return settingsFiles.some((file) => php.fileExists(`${documentRoot}/${file}`));
+}
+
+function typo3SettingsSnippet(rootExpr) {
   return `
     $root = ${rootExpr};
-    $candidates = [${settingsFiles.map((file) => `$root . '/${file}'`).join(', ')}];
     $settingsFile = null;
-    foreach ($candidates as $candidate) {
+    foreach ([${settingsFiles.map((file) => `$root . '/${file}'`).join(', ')}] as $candidate) {
         if (file_exists($candidate)) {
             $settingsFile = $candidate;
             break;
@@ -104,7 +108,29 @@ function typo3DbPathSnippet(rootExpr) {
         throw new RuntimeException('TYPO3 settings.php not found');
     }
     $settings = require $settingsFile;
-    $dbPath = is_array($settings) ? ($settings['DB']['Connections']['Default']['path'] ?? null) : null;
+    if (!is_array($settings)) {
+        $settings = [];
+    }
+  `;
+}
+
+const SAVE_SETTINGS_SNIPPET = `
+    file_put_contents($settingsFile, "<?php\\nreturn " . var_export($settings, true) . ";\\n");
+`;
+
+function typo3TrustHostSnippet(host) {
+  return `
+    $hosts = array_unique(['localhost', '127.0.0.1', '[::1]', ${phpSingleQuote(host)}]);
+    $trustedHosts = array_map(static fn ($name) => preg_quote($name, '/'), $hosts);
+    $settings['SYS']['trustedHostsPattern'] = '(?:' . implode('|', $trustedHosts) . ')(?::[0-9]+)?';
+    ${SAVE_SETTINGS_SNIPPET}
+  `;
+}
+
+function typo3DbPathSnippet(rootExpr) {
+  return `
+    ${typo3SettingsSnippet(rootExpr)}
+    $dbPath = $settings['DB']['Connections']['Default']['path'] ?? null;
     if (!is_string($dbPath) || $dbPath === '') {
         throw new RuntimeException('TYPO3 SQLite database path not configured in settings.php');
     }
@@ -121,47 +147,25 @@ function typo3DbSnippet(rootExpr) {
 
 const blueprintSteps = {
   async setSiteName({ name }, context) {
-    context.php.writeFile('/tmp/typo3-sitename.json', JSON.stringify({ name: String(name ?? '') }));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      { name: String(name ?? '') },
       `
-      $data = json_decode(file_get_contents('/tmp/typo3-sitename.json'), true);
-      unlink('/tmp/typo3-sitename.json');
-      $root = ${phpSingleQuote(context.documentRoot)};
-      $candidates = [
-          $root . '/typo3conf/system/settings.php',
-          $root . '/config/system/settings.php',
-      ];
-      $file = null;
-      foreach ($candidates as $candidate) {
-          if (file_exists($candidate)) {
-              $file = $candidate;
-              break;
-          }
-      }
-      if ($file === null) {
-          throw new RuntimeException('TYPO3 settings.php not found');
-      }
-      $settings = require $file;
-      if (!is_array($settings)) {
-          $settings = [];
-      }
+      ${typo3SettingsSnippet(phpSingleQuote(context.documentRoot))}
       $settings['SYS']['sitename'] = $data['name'];
-      file_put_contents($file, "<?php\\nreturn " . var_export($settings, true) . ";\\n");
+      ${SAVE_SETTINGS_SNIPPET}
       `
     );
   },
 
   async runSql({ sql }, context) {
-    context.php.writeFile('/tmp/typo3-step.sql', String(sql ?? ''));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      { sql: String(sql ?? '') },
       `
-      $sql = file_get_contents('/tmp/typo3-step.sql');
-      unlink('/tmp/typo3-step.sql');
       ${typo3DbSnippet(phpSingleQuote(context.documentRoot))}
-      if (trim($sql) !== '') {
-          $db->exec($sql);
+      if (trim($data['sql']) !== '') {
+          $db->exec($data['sql']);
       }
       `
     );
@@ -176,23 +180,17 @@ const blueprintSteps = {
       throw new Error(`Invalid TYPO3 site identifier "${identifier}"`);
     }
 
-    context.php.writeFile(
-      '/tmp/typo3-starter-site.json',
-      JSON.stringify({
+    await runPhpWithData(
+      context.php,
+      {
         title: String(title || 'Home'),
         siteName: String(siteName ?? title ?? 'TYPO3 Playground'),
         header: header != null ? String(header) : '',
         bodytext: bodytext != null ? String(bodytext) : '',
         identifier: safeIdentifier,
         base: context.url ? String(context.url).replace(/\/?$/, '/') : '/',
-      })
-    );
-
-    await runPhpCode(
-      context.php,
+      },
       `
-      $data = json_decode(file_get_contents('/tmp/typo3-starter-site.json'), true);
-      unlink('/tmp/typo3-starter-site.json');
       ${typo3DbSnippet(phpSingleQuote(context.documentRoot))}
 
       $now = time();
@@ -303,22 +301,16 @@ const blueprintSteps = {
       throw new Error('TYPO3 createPage requires a non-empty "title"');
     }
 
-    context.php.writeFile(
-      '/tmp/typo3-page.json',
-      JSON.stringify({
+    await runPhpWithData(
+      context.php,
+      {
         title: title.trim(),
         pid: pid != null ? Number(pid) : (isSiteroot ? 0 : 1),
         slug: typeof slug === 'string' && slug.trim() ? slug.trim() : null,
         doktype: Number(doktype ?? 1),
         isSiteroot: isSiteroot ? 1 : 0,
-      })
-    );
-
-    await runPhpCode(
-      context.php,
+      },
       `
-      $data = json_decode(file_get_contents('/tmp/typo3-page.json'), true);
-      unlink('/tmp/typo3-page.json');
       ${typo3DbSnippet(phpSingleQuote(context.documentRoot))}
 
       $slug = $data['slug'];
@@ -357,22 +349,16 @@ const blueprintSteps = {
       throw new Error('TYPO3 createContent requires a non-empty "header" or "bodytext"');
     }
 
-    context.php.writeFile(
-      '/tmp/typo3-content.json',
-      JSON.stringify({
+    await runPhpWithData(
+      context.php,
+      {
         header: String(header ?? ''),
         bodytext: String(bodytext ?? ''),
         pid: Number(pid ?? 1),
         ctype: String(ctype || 'text'),
         colPos: Number(colPos ?? 0),
-      })
-    );
-
-    await runPhpCode(
-      context.php,
+      },
       `
-      $data = json_decode(file_get_contents('/tmp/typo3-content.json'), true);
-      unlink('/tmp/typo3-content.json');
       ${typo3DbSnippet(phpSingleQuote(context.documentRoot))}
 
       $now = time();
@@ -449,39 +435,27 @@ export const typo3Adapter = {
 
   async reconfigurePrepared({ php, documentRoot, url, password, preparedCredentials }) {
     const effectivePassword = preparedCredentials?.password ?? ensureTypo3Password(password);
-    const host = new URL(url).hostname;
-    const isDefaultHost = host === '127.0.0.1' || host === 'localhost' || host === '::1';
 
-    if (!isDefaultHost || !preparedCredentials?.password) {
-      await runPhpCode(
-        php,
-        `
-        $root = ${phpSingleQuote(documentRoot)};
-        $settingsFile = null;
-        $settings = null;
-        foreach ([$root . '/typo3conf/system/settings.php', $root . '/config/system/settings.php'] as $file) {
-            if (is_file($file)) {
-                $settingsFile = $file;
-                $settings = require $file;
-                break;
-            }
-        }
-        if (${isDefaultHost ? 'false' : 'true'} && is_array($settings) && $settingsFile !== null) {
-            $hosts = array_unique(['localhost', '127.0.0.1', '[::1]', ${phpSingleQuote(host)}]);
-            $trusted = array_map(static fn ($name) => preg_quote($name, '/'), $hosts);
-            $settings['SYS']['trustedHostsPattern'] = '(?:' . implode('|', $trusted) . ')(?::[0-9]+)?';
-            file_put_contents($settingsFile, "<?php\\nreturn " . var_export($settings, true) . ";\\n");
-        }
-        if (${preparedCredentials?.password ? 'false' : 'true'}) {
-            $dbPath = is_array($settings) ? ($settings['DB']['Connections']['Default']['path'] ?? null) : null;
-            if (is_string($dbPath) && $dbPath !== '' && is_file($dbPath)) {
-                $db = new PDO('sqlite:' . $dbPath);
-                $stmt = $db->prepare("UPDATE be_users SET password = ? WHERE username = 'admin' AND deleted = 0");
-                $stmt->execute([password_hash(${phpSingleQuote(effectivePassword)}, PASSWORD_BCRYPT, ['cost' => 4])]);
-            }
-        }
-        `
-      );
+    if (hasSettings(php, documentRoot)) {
+      const host = new URL(url).hostname;
+      // Setup already trusts the loopback names.
+      if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
+        await runPhpCode(php, typo3SettingsSnippet(phpSingleQuote(documentRoot)) + typo3TrustHostSnippet(host));
+      }
+
+      if (!preparedCredentials?.password) {
+        await runPhpWithData(
+          php,
+          { password: effectivePassword },
+          `
+          ${typo3DbSnippet(phpSingleQuote(documentRoot))}
+          // TYPO3 hashes the password with SHA-384 before bcrypt, and rejects a bcrypt cost below 10.
+          $digest = base64_encode(hash('sha384', $data['password'], true));
+          $stmt = $db->prepare("UPDATE be_users SET password = ? WHERE username = 'admin' AND deleted = 0");
+          $stmt->execute([password_hash($digest, PASSWORD_BCRYPT, ['cost' => 10])]);
+          `
+        );
+      }
     }
 
     return {
@@ -519,22 +493,13 @@ export const typo3Adapter = {
 
     const effectivePassword = site ? '(unchanged)' : ensureTypo3Password(password);
 
-    const settingsExists =
-      php.fileExists(`${documentRoot}/typo3conf/system/settings.php`) ||
-      php.fileExists(`${documentRoot}/config/system/settings.php`);
-
-    if (!site && !settingsExists) {
+    if (!site && !hasSettings(php, documentRoot)) {
       log?.('Running TYPO3 SQLite setup...');
-      php.writeFile(
-        '/tmp/typo3-setup.json',
-        JSON.stringify({ root: documentRoot, url, password: effectivePassword })
-      );
-      await runPhpCode(
+      await runPhpWithData(
         php,
+        { root: documentRoot, url, password: effectivePassword },
         `
-        $cfg = json_decode(file_get_contents('/tmp/typo3-setup.json'), true);
-        unlink('/tmp/typo3-setup.json');
-        $root = $cfg['root'];
+        $root = $data['root'];
         $cliScript = $root . '/typo3/sysext/core/bin/typo3';
 
         chdir($root);
@@ -556,10 +521,10 @@ export const typo3Adapter = {
             '--driver' => 'sqlite',
             '--dbname' => 'typo3',
             '--admin-username' => 'admin',
-            '--admin-user-password' => $cfg['password'],
+            '--admin-user-password' => $data['password'],
             '--admin-email' => 'admin@example.com',
             '--project-name' => 'TYPO3 Playground',
-            '--create-site' => $cfg['url'],
+            '--create-site' => $data['url'],
             '--server-type' => 'other',
             '--force' => true,
             '--no-interaction' => true,
@@ -574,56 +539,30 @@ export const typo3Adapter = {
       );
 
       // SetupCommand can end its PHP request. Configure host validation and verify the admin user in a fresh one.
-      php.writeFile(
-        '/tmp/typo3-post-setup.json',
-        JSON.stringify({
-          root: documentRoot,
-          host: new URL(url).hostname,
-          password: effectivePassword,
-        })
+      await runPhpWithData(
+        php,
+        { password: effectivePassword },
+        `
+        ${typo3DbSnippet(phpSingleQuote(documentRoot))}
+        ${typo3TrustHostSnippet(new URL(url).hostname)}
+        $count = (int) $db->query("SELECT COUNT(*) FROM be_users WHERE username = 'admin' AND deleted = 0")->fetchColumn();
+        if ($count === 0) {
+            require_once $root . '/vendor/autoload.php';
+            $hasher = new \\TYPO3\\CMS\\Core\\Crypto\\PasswordHashing\\BcryptPasswordHash();
+            $stmt = $db->prepare(
+                'INSERT INTO be_users (pid, tstamp, crdate, username, password, admin, disable, deleted, email, realName) '
+                . 'VALUES (0, :now, :now, :username, :password, 1, 0, 0, :email, :realName)'
+            );
+            $stmt->execute([
+                ':now' => time(),
+                ':username' => 'admin',
+                ':password' => $hasher->getHashedPassword($data['password']),
+                ':email' => 'admin@example.com',
+                ':realName' => 'Admin',
+            ]);
+        }
+        `
       );
-      await runPhpCode(php, `
-        $cfg = json_decode(file_get_contents('/tmp/typo3-post-setup.json'), true);
-        unlink('/tmp/typo3-post-setup.json');
-        $root = $cfg['root'];
-        $host = $cfg['host'];
-        $adminPassword = $cfg['password'];
-        $hosts = array_unique(['localhost', '127.0.0.1', '[::1]', $host]);
-        $trustedHosts = array_map(static fn ($name) => preg_quote($name, '/'), $hosts);
-        $settings = null;
-        foreach ([$root . '/typo3conf/system/settings.php', $root . '/config/system/settings.php'] as $file) {
-            if (is_file($file)) {
-                $settings = require $file;
-                $settings['SYS']['trustedHostsPattern'] = '(?:' . implode('|', $trustedHosts) . ')(?::[0-9]+)?';
-                file_put_contents($file, "<?php\\nreturn " . var_export($settings, true) . ";\\n");
-                break;
-            }
-        }
-
-        $dbPath = is_array($settings) ? ($settings['DB']['Connections']['Default']['path'] ?? null) : null;
-        if (is_string($dbPath) && $dbPath !== '' && is_file($dbPath)) {
-            $db = new PDO('sqlite:' . $dbPath);
-            $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-            $count = (int) $db->query("SELECT COUNT(*) FROM be_users WHERE username = 'admin' AND deleted = 0")->fetchColumn();
-            if ($count === 0) {
-                require_once $root . '/vendor/autoload.php';
-                $hasher = new \\TYPO3\\CMS\\Core\\Crypto\\PasswordHashing\\BcryptPasswordHash();
-                $hash = $hasher->getHashedPassword($adminPassword);
-                $now = time();
-                $stmt = $db->prepare(
-                    'INSERT INTO be_users (pid, tstamp, crdate, username, password, admin, disable, deleted, email, realName) '
-                    . 'VALUES (0, :now, :now, :username, :password, 1, 0, 0, :email, :realName)'
-                );
-                $stmt->execute([
-                    ':now' => $now,
-                    ':username' => 'admin',
-                    ':password' => $hash,
-                    ':email' => 'admin@example.com',
-                    ':realName' => 'Admin',
-                ]);
-            }
-        }
-      `);
     }
 
     let remoteStatePaths;
@@ -651,64 +590,32 @@ export const typo3Adapter = {
     };
   },
 
-  getFileNotFoundAction(relativePath) {
-    if (relativePath.endsWith('.php')) {
-      return { type: '404' };
-    }
+  getFileNotFoundAction: routeToIndexPhp,
 
-    return { type: 'internal-redirect', uri: '/index.php' };
-  },
+  detectAutoMount: detectTypo3AutoMount,
 
-  detectAutoMount(dir) {
-    return detectTypo3AutoMount(dir);
-  },
+  autoLogin({ dispatch, url, username, password }) {
+    return submitLoginForm({
+      dispatch,
+      url,
+      path: '/typo3/login',
+      fallbackLocation: '/typo3',
+      buildFields(html) {
+        const tokenMatch =
+          html.match(/name=["']__RequestToken["'][^>]*value=["']([^"']+)["']/i) ??
+          html.match(/value=["']([^"']+)["'][^>]*name=["']__RequestToken["']/i);
 
-  async autoLogin({ dispatch, url, username, password }) {
-    const host = new URL(url).host;
-    const formGet = await dispatch({
-      url: '/typo3/login',
-      method: 'GET',
-      headers: { host },
-    });
-    const html = Buffer.from(formGet.body ?? []).toString('utf8');
-    const getCookies = extractSetCookies(formGet.headers);
-    const tokenMatch =
-      html.match(/name=["']__RequestToken["'][^>]*value=["']([^"']+)["']/i) ??
-      html.match(/value=["']([^"']+)["'][^>]*name=["']__RequestToken["']/i);
-
-    const params = new URLSearchParams({
-      login_status: 'login',
-      username,
-      p_field: password,
-      userident: password,
-      commandLI: 'Login',
-      interface: 'backend',
-    });
-    if (tokenMatch?.[1]) {
-      params.set('__RequestToken', tokenMatch[1]);
-    }
-
-    const postRes = await dispatch({
-      url: '/typo3/login',
-      method: 'POST',
-      headers: {
-        host,
-        'content-type': 'application/x-www-form-urlencoded',
-        ...(getCookies.length ? { cookie: toCookieHeader(getCookies) } : {}),
+        return {
+          login_status: 'login',
+          username,
+          p_field: password,
+          userident: password,
+          commandLI: 'Login',
+          interface: 'backend',
+          ...(tokenMatch && { __RequestToken: tokenMatch[1] }),
+        };
       },
-      body: Buffer.from(params.toString(), 'utf8'),
     });
-
-    const postCookies = extractSetCookies(postRes.headers);
-    const location =
-      (Array.isArray(postRes.headers?.location) ? postRes.headers.location[0] : postRes.headers?.location) ??
-      '/typo3';
-
-    return {
-      status: 302,
-      location,
-      cookies: [...getCookies, ...postCookies],
-    };
   },
 };
 

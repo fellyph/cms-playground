@@ -8,7 +8,8 @@ import {
   parseSpacefastReceipt,
   runSfCommand,
 } from '../remote/spacefast-provider.js';
-import { resolveSafePath, writeFileAtomic } from '../remote/state.js';
+import { writeFileAtomic } from '../files.js';
+import { resolveSafePath } from '../remote/state.js';
 import { MANIFEST_FILENAME } from './manifest.js';
 import { registerPublisher } from './publisher.js';
 

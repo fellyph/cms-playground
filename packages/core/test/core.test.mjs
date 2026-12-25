@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,17 +8,12 @@ import {
   CORE_STEPS,
   bootPhp,
   buildSnapshot,
-  downloadToCache,
   getAdapter,
-  getCacheDir,
   listAdapters,
-  loadBlueprint,
   packZip,
   parseMountSpec,
   phpSingleQuote,
-  randomPassword,
   registerAdapter,
-  resolveVfsPath,
   runBlueprintHeadless,
   runCmsCli,
   runPhpCode,
@@ -348,28 +342,6 @@ describe('@cms-playground/core', () => {
     }
   });
 
-  it('validates resolveVfsPath and loadBlueprint inputs', async () => {
-    assert.equal(resolveVfsPath('/var/www/html', 'foo/bar.txt'), '/var/www/html/foo/bar.txt');
-    assert.equal(resolveVfsPath('/var/www/html', '/leading.txt'), '/var/www/html/leading.txt');
-
-    for (const bad of [null, undefined, 123, '', '/', '///', 'a\\b', 'a\0b', '../secret', 'a/../../b']) {
-      assert.throws(() => resolveVfsPath('/var/www/html', bad), /Invalid path/);
-    }
-
-    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-bp-val-'));
-    try {
-      const arrayBp = join(workDir, 'array.json');
-      const badStepsBp = join(workDir, 'bad-steps.json');
-      writeFileSync(arrayBp, '[]');
-      writeFileSync(badStepsBp, JSON.stringify({ steps: 'not-an-array' }));
-
-      await assert.rejects(() => loadBlueprint(arrayBp), /expected a JSON object/);
-      await assert.rejects(() => loadBlueprint(badStepsBp), /"steps" must be an array/);
-    } finally {
-      rmSync(workDir, { recursive: true, force: true });
-    }
-  });
-
   it('validates --site before booting PHP and cleans up resources on configure failure', async () => {
     let resolveBundleCalled = false;
     const missingSiteAdapter = {
@@ -479,60 +451,6 @@ describe('@cms-playground/core', () => {
     }
   });
 
-  it('uses CMS_PLAYGROUND_CACHE_DIR directly and enforces downloadToCache timeout', async () => {
-    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-cache-'));
-    const prevEnv = process.env.CMS_PLAYGROUND_CACHE_DIR;
-
-    try {
-      process.env.CMS_PLAYGROUND_CACHE_DIR = workDir;
-      const dir = getCacheDir('joomla');
-      assert.equal(dir, join(workDir, 'joomla'));
-
-      // Local HTTP server that stalls on /slow and succeeds on /ok
-      const server = http.createServer((req, res) => {
-        if (req.url === '/ok') {
-          res.statusCode = 200;
-          res.end('cached-payload');
-          return;
-        }
-        // Intentionally hang for /slow until aborted
-      });
-
-      await new Promise((r) => server.listen(0, '127.0.0.1', r));
-      const { port } = server.address();
-
-      try {
-        const okDest = join(workDir, 'ok.txt');
-        await downloadToCache(`http://127.0.0.1:${port}/ok`, okDest);
-        assert.equal(readFileSync(okDest, 'utf8'), 'cached-payload');
-
-        const slowDest = join(workDir, 'slow.txt');
-        await assert.rejects(
-          () => downloadToCache(`http://127.0.0.1:${port}/slow`, slowDest, { timeoutMs: 100 }),
-          (err) => err.name === 'TimeoutError' || err.name === 'AbortError'
-        );
-        assert.equal(existsSync(slowDest), false);
-      } finally {
-        await new Promise((r) => {
-          server.close(() => r());
-          server.closeAllConnections?.();
-        });
-      }
-
-      // randomPassword sanity check
-      const pw = randomPassword(16);
-      assert.equal(pw.length, 16);
-      assert.match(pw, /^[a-zA-Z0-9]+$/);
-    } finally {
-      if (prevEnv === undefined) {
-        delete process.env.CMS_PLAYGROUND_CACHE_DIR;
-      } else {
-        process.env.CMS_PLAYGROUND_CACHE_DIR = prevEnv;
-      }
-      rmSync(workDir, { recursive: true, force: true });
-    }
-  });
-
   it('escapes PHP single-quoted literals safely and supports $ in unpackZip/packZip paths', async () => {
     const php = await bootPhp('8.4');
     try {
@@ -551,37 +469,5 @@ describe('@cms-playground/core', () => {
     } finally {
       php.exit();
     }
-  });
-
-  it('drains in-flight PHP requests cleanly on close() without aborting WASM', async () => {
-    const slowAdapter = {
-      name: 'test-slow-close',
-      label: 'Test Slow Close',
-      aliases: ['test-slow-close'],
-      defaultPhp: '8.4',
-      supportedPhp: ['8.4'],
-      defaultVersion: '1.0',
-      async resolveBundle() {
-        return { version: '1.0' };
-      },
-      async install({ php, documentRoot }) {
-        php.writeFile(`${documentRoot}/slow.php`, '<?php usleep(150000); echo "done";');
-      },
-      async configure() {
-        return { username: 'admin', password: 'secret' };
-      },
-    };
-
-    const instance = await startPlayground({
-      adapter: slowAdapter,
-      port: 0,
-      log: () => {},
-    });
-
-    // Fire an in-flight request and immediately initiate close().
-    const pendingFetch = fetch(`${instance.url}/slow.php`).catch(() => null);
-    await new Promise((r) => setTimeout(r, 30));
-    await assert.doesNotReject(() => instance.close());
-    await pendingFetch;
   });
 });

@@ -6,6 +6,7 @@ import {
   packZip,
   randomPassword,
   runPhpCode,
+  runPhpWithData,
   unpackZip,
 } from '../src/index.js';
 
@@ -87,6 +88,24 @@ describe('@cms-playground/core runtime', () => {
     const p2 = randomPassword(24);
     assert.equal(p1.length, 12);
     assert.equal(p2.length, 24);
+    assert.match(p2, /^[a-zA-Z0-9]+$/);
     assert.notEqual(p1, randomPassword());
+  });
+
+  it('gives concurrent runPhpWithData calls their own data and leaves no input file after a PHP error', async () => {
+    const php = await bootPhp();
+    try {
+      const filesBefore = php.listFiles('/tmp');
+      const values = ['one', 'two', "it's $3 \\ \"quoted\" é"];
+      const responses = await Promise.all(
+        values.map((value) => runPhpWithData(php, { value }, 'echo $data["value"];'))
+      );
+      assert.deepEqual(responses.map((response) => response.text), values);
+
+      await assert.rejects(() => runPhpWithData(php, { password: 'secret' }, 'invalid syntax;'), /syntax error/i);
+      assert.deepEqual(php.listFiles('/tmp'), filesBefore);
+    } finally {
+      php.exit();
+    }
   });
 });

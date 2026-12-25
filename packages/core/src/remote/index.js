@@ -7,6 +7,7 @@ import { spacefastProvider } from './spacefast-provider.js';
 registerRemoteProvider(fileProvider);
 registerRemoteProvider(spacefastProvider);
 
+export { writeFileAtomic } from '../files.js';
 export { fileProvider } from './file-provider.js';
 export {
   getRemoteProvider,
@@ -36,6 +37,5 @@ export {
   resolveSafePath,
   scanStateDirectory,
   sha256File,
-  writeFileAtomic,
 } from './state.js';
 export { createRemoteSyncSession } from './sync.js';

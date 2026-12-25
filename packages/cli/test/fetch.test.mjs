@@ -275,4 +275,54 @@ describe('@cms-playground/cli fetch command', () => {
     assert.equal(result.excerpt, 'Compact content');
     assert.equal(result.status, 200);
   });
+
+  it('follows same-origin redirects in process as GET and stops at an external location', async () => {
+    const adapter = {
+      ...mockAdapter,
+      name: 'test-fetch-dispatch',
+      supportedPhp: ['8.4'],
+      resolveBundle: () => ({ version: '5.4' }),
+      configure({ php, documentRoot }) {
+        php.writeFile(
+          `${documentRoot}/index.php`,
+          `<?php
+          file_put_contents(__DIR__ . '/log.txt', $_SERVER['REQUEST_METHOD'] . ' ' . $_SERVER['REQUEST_URI'] . ' ' . file_get_contents('php://input') . "\\n", FILE_APPEND);
+          if ($_SERVER['REQUEST_URI'] === '/log') { readfile(__DIR__ . '/log.txt'); return; }
+          $next = ['/start' => '/next?step=2', '/next?step=2' => '/log', '/away' => 'https://example.com/'];
+          http_response_code(302);
+          header('Location: ' . $next[$_SERVER['REQUEST_URI']]);`
+        );
+      },
+      getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
+    };
+    const fetchPage = (options) => fetchPlaygroundPage({ adapter, quiet: true, log: () => {}, ...options });
+
+    const followed = await fetchPage({ path: '/start', method: 'POST', requestBody: 'a=1' });
+    assert.equal(followed.result.status, 200);
+    assert.equal(followed.bodyText, 'POST /start a=1\nGET /next?step=2 \nGET /log \n');
+
+    const external = await fetchPage({ path: '/away', showHeaders: true });
+    assert.equal(external.result.status, 302);
+    assert.equal(external.result.statusText, 'Found');
+    assert.equal(external.result.headers.location, 'https://example.com/');
+  });
+
+  it('uses the injected transport and returns the display options', async () => {
+    const page = await fetchPlaygroundPage({
+      adapter: mockAdapter,
+      showStatus: true,
+      showBody: true,
+      log: () => {},
+      startPlaygroundImpl: async () => ({
+        url: 'http://127.0.0.1:9999',
+        dispatch: () => assert.fail('dispatch must not run with an injected transport'),
+        close: async () => {},
+      }),
+      fetchImpl: async () => new Response('provided', { status: 207 }),
+    });
+    assert.deepEqual(
+      [page.result.status, page.bodyText, page.showStatus, page.showHeaders, page.showBody],
+      [207, 'provided', true, false, true]
+    );
+  });
 });

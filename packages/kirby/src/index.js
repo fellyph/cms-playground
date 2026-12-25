@@ -5,13 +5,16 @@ import metadata from './metadata.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
+  DEFAULT_CMS_STATE_PATHS,
   DOCUMENT_ROOT,
   extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
+  routeToIndexPhp,
   runPhpCode,
+  runPhpWithData,
   toCookieHeader,
 } from '@cms-playground/core';
 
@@ -43,12 +46,10 @@ export function kirbyDownloadUrl(version) {
 
 const blueprintSteps = {
   async setSiteTitle({ title }, context) {
-    context.php.writeFile('/tmp/kirby-title.json', JSON.stringify({ title: String(title ?? '') }));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      { title: String(title ?? '') },
       `
-      $data = json_decode(file_get_contents('/tmp/kirby-title.json'), true);
-      unlink('/tmp/kirby-title.json');
       $file = ${phpSingleQuote(context.documentRoot)} . '/content/site.txt';
       $content = file_exists($file) ? file_get_contents($file) : '';
       $title = str_replace(["\\r", "\\n"], ' ', $data['title']);
@@ -69,7 +70,8 @@ const blueprintSteps = {
   },
 
   async createPage({ slug, title, template = 'default', content = {} }, context) {
-    if (!slug || !/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(String(slug).replace(/^\/+|\/+$/g, ''))) {
+    const cleanSlug = String(slug ?? '').replace(/^\/+|\/+$/g, '');
+    if (!slug || !/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(cleanSlug)) {
       throw new Error(`Invalid Kirby page slug "${slug}"`);
     }
 
@@ -77,15 +79,10 @@ const blueprintSteps = {
       throw new Error(`Invalid Kirby template name "${template}"`);
     }
 
-    context.php.writeFile(
-      '/tmp/kirby-page.json',
-      JSON.stringify({ slug: String(slug).replace(/^\/+|\/+$/g, ''), title: String(title ?? slug), template, content })
-    );
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      { slug: cleanSlug, title: String(title ?? slug), template, content },
       `
-      $data = json_decode(file_get_contents('/tmp/kirby-page.json'), true);
-      unlink('/tmp/kirby-page.json');
       $dir = ${phpSingleQuote(context.documentRoot)} . '/content/' . $data['slug'];
       @mkdir($dir, 0777, true);
       $fields = array_merge(['Title' => $data['title']], is_array($data['content']) ? $data['content'] : []);
@@ -129,7 +126,7 @@ async function updateSiteUrl(php, documentRoot, url, preparedUrl) {
 export const kirbyAdapter = {
   ...metadata,
   phpExtensions: ['intl'],
-  statePaths: ['content', 'site/accounts', 'site/config'],
+  statePaths: DEFAULT_CMS_STATE_PATHS.kirby,
   staticExport: {
     exclude: ['/panel', '/api'],
   },
@@ -165,10 +162,11 @@ export const kirbyAdapter = {
     await updateSiteUrl(php, documentRoot, url, preparedUrl);
 
     if (!preparedCredentials?.password) {
-      await runPhpCode(
+      await runPhpWithData(
         php,
+        { password },
         `
-        $hash = password_hash(${phpSingleQuote(password)}, PASSWORD_BCRYPT, ['cost' => 4]);
+        $hash = password_hash($data['password'], PASSWORD_BCRYPT, ['cost' => 4]);
         foreach (glob(${phpSingleQuote(`${documentRoot}/site/accounts/*/.htpasswd`)}) ?: [] as $htpasswd) {
             file_put_contents($htpasswd, $hash);
         }
@@ -206,30 +204,27 @@ export const kirbyAdapter = {
 
     if (!site) {
       log?.('Configuring Kirby URL and Panel admin account...');
-      php.writeFile('/tmp/kirby-setup.json', JSON.stringify({ root: documentRoot, url, password }));
-      await runPhpCode(
+      await runPhpWithData(
         php,
+        { root: documentRoot, url, password },
         `
-        $cfg = json_decode(file_get_contents('/tmp/kirby-setup.json'), true);
-        unlink('/tmp/kirby-setup.json');
-
-        $configFile = $cfg['root'] . '/site/config/config.php';
+        $configFile = $data['root'] . '/site/config/config.php';
         $config = file_exists($configFile) ? (require $configFile) : [];
         if (!is_array($config)) {
             $config = [];
         }
-        $config['url'] = rtrim($cfg['url'], '/');
+        $config['url'] = rtrim($data['url'], '/');
         @mkdir(dirname($configFile), 0777, true);
         file_put_contents($configFile, "<?php\\nreturn " . var_export($config, true) . ";\\n");
 
-        require_once $cfg['root'] . '/kirby/bootstrap.php';
-        $kirby = new Kirby\\Cms\\App(['roots' => ['index' => $cfg['root']]]);
+        require_once $data['root'] . '/kirby/bootstrap.php';
+        $kirby = new Kirby\\Cms\\App(['roots' => ['index' => $data['root']]]);
         if ($kirby->users()->count() === 0) {
             $kirby->impersonate('kirby');
             $kirby->users()->create([
                 'email'    => 'admin@example.com',
                 'name'     => 'Admin',
-                'password' => $cfg['password'],
+                'password' => $data['password'],
                 'role'     => 'admin',
             ]);
         }
@@ -243,17 +238,9 @@ export const kirbyAdapter = {
     };
   },
 
-  getFileNotFoundAction(relativePath) {
-    if (relativePath.endsWith('.php')) {
-      return { type: '404' };
-    }
+  getFileNotFoundAction: routeToIndexPhp,
 
-    return { type: 'internal-redirect', uri: '/index.php' };
-  },
-
-  detectAutoMount(dir) {
-    return detectKirbyAutoMount(dir);
-  },
+  detectAutoMount: detectKirbyAutoMount,
 
   async autoLogin({ dispatch, url, username, password }) {
     const host = new URL(url).host;

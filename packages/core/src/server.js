@@ -16,7 +16,8 @@ import { dirname, join, resolve } from 'node:path';
 import { loadBlueprint, runBlueprint, validateBlueprintSteps } from './blueprints.js';
 import { getCacheDir } from './cache.js';
 import { EXIT_CODES, PlaygroundError, classifyError } from './errors.js';
-import { createOverlayFsMountHandler, removeDirForce } from './overlay-fs.js';
+import { removeDirForce } from './files.js';
+import { createOverlayFsMountHandler } from './overlay-fs.js';
 import {
   commitPreparedSite,
   createPreparedStagingDir,
@@ -39,7 +40,14 @@ import { configureSite, installSiteFiles, restoreRemoteSite } from './site-setup
 import { normalizePublishOptions, publishSite, resolvePublisherOrThrow } from './static/publish.js';
 import { createWorkerPool, resolveWorkerCount } from './worker-pool.js';
 
+const DEFAULT_URL = 'http://127.0.0.1:8790';
 const SITE_LOCK_FILE = '.cms-playground.lock';
+const SYNC_ERROR_STATUS = {
+  remote_sync_busy: 409,
+  remote_conflict: 409,
+  invalid_sync_direction: 400,
+  invalid_sync_request: 400,
+};
 const SITE_MARKER_FILE = '.cms-playground-site.json';
 const RECOGNIZED_SITE_MARKERS = [
   SITE_MARKER_FILE,
@@ -128,7 +136,6 @@ function acquireSiteLock(absSite, cms) {
   let released = false;
 
   return {
-    lockPath,
     release() {
       if (released) {
         return;
@@ -224,7 +231,7 @@ async function bootSite({
   adapter,
   version = null,
   phpVersion = null,
-  url = 'http://127.0.0.1:8790',
+  url = DEFAULT_URL,
   site = null,
   reset = false,
   stageDir = null,
@@ -357,27 +364,16 @@ async function bootSite({
   let rootHostDir = absSite ?? stageDir ?? null;
   let rootMountHandler = null;
 
-  const releaseAll = ({ keepRemoteSite = false } = {}) => {
+  const dispose = ({ keepRemoteSite = false } = {}) => {
+    try {
+      php?.exit();
+    } catch {}
     siteLock?.release();
-    if (upperDir) {
-      const dirToClean = upperDir;
-      upperDir = null;
-      removeDirForce(dirToClean);
+    for (const dir of [upperDir, stagingDir, ephemeralRootDir]) {
+      removeDirForce(dir);
     }
-    if (stagingDir) {
-      const dirToClean = stagingDir;
-      stagingDir = null;
-      removeDirForce(dirToClean);
-    }
-    if (ephemeralRootDir) {
-      const dirToClean = ephemeralRootDir;
-      ephemeralRootDir = null;
-      removeDirForce(dirToClean);
-    }
-    if (remoteTempDir && !keepRemoteSite) {
-      const dirToClean = remoteTempDir;
-      remoteTempDir = null;
-      removeDirForce(dirToClean);
+    if (!keepRemoteSite) {
+      removeDirForce(remoteTempDir);
     }
   };
 
@@ -399,20 +395,19 @@ async function bootSite({
 
     statusLog(`Booting PHP ${effectivePhp} (WebAssembly)...`);
     const cacheDirForPrepared = canUsePreparedCache ? getCacheDir(adapter.name) : null;
-    const preparedHint = canUsePreparedCache
-      ? await Promise.resolve(adapter.resolvePreparedHint({ version: effectiveVersion, cacheDir: cacheDirForPrepared })).catch(() => null)
-      : null;
+    const resolvePreparedHint = (hintVersion) =>
+      Promise.resolve(adapter.resolvePreparedHint({ version: hintVersion, cacheDir: cacheDirForPrepared })).catch(() => null);
+    const preparedHint = canUsePreparedCache ? await resolvePreparedHint(effectiveVersion) : null;
 
-    const preparedHit =
-      canUsePreparedCache && preparedHint
-        ? findPreparedSite({
-            cacheDir: cacheDirForPrepared,
-            cms: adapter.name,
-            version: preparedHint.version,
-            phpVersion: String(effectivePhp),
-            fingerprint: preparedHint.fingerprint,
-          })
-        : null;
+    const preparedHit = preparedHint
+      ? findPreparedSite({
+          cacheDir: cacheDirForPrepared,
+          cms: adapter.name,
+          version: preparedHint.version,
+          phpVersion: String(effectivePhp),
+          fingerprint: preparedHint.fingerprint,
+        })
+      : null;
 
     const [{ PHPRequestHandler, createNodeFsMountHandler }, bootedPhp, preloadedPack] = await Promise.all([
       loadPhpWasm(),
@@ -433,74 +428,74 @@ async function bootSite({
       }
     };
 
-    if (preparedHit) {
-      debugLog(`Mounting prepared ${adapter.label} ${preparedHit.meta.version} via CoW overlay...`);
-      preparedDirUsed = preparedHit.preparedDir;
+    const createHandler = (absoluteUrl) =>
+      new PHPRequestHandler({
+        php,
+        documentRoot: DOCUMENT_ROOT,
+        absoluteUrl,
+        cookieStore: false,
+        getFileNotFoundAction: (relativePath) => adapter.getFileNotFoundAction(relativePath),
+      });
+
+    const requestWarmupPage = () =>
+      createHandler(DEFAULT_URL).request({
+        url: adapter.warmupPath ?? '/',
+        method: 'GET',
+        headers: { host: new URL(DEFAULT_URL).host },
+      });
+
+    const mountPreparedSite = async (prepared, hotPack) => {
+      preparedDirUsed = prepared.preparedDir;
       upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
-      rootMountHandler = createOverlayFsMountHandler(preparedHit.preparedDir, upperDir, {
-        preloadedPack,
+      rootMountHandler = createOverlayFsMountHandler(prepared.preparedDir, upperDir, {
+        preloadedPack: hotPack,
         sharedUpper: sharedRoot,
       });
       await php.mount(DOCUMENT_ROOT, rootMountHandler);
       php.chdir(DOCUMENT_ROOT);
-      bundle = {
-        version: preparedHit.meta.version,
-        ...(preparedHit.meta.bundleMeta ?? {}),
+      const preparedCredentials = prepared.meta.credentials ?? null;
+      const preparedPassword = preparedCredentials?.password ?? password;
+      const updated = await adapter.reconfigurePrepared({
+        php,
+        documentRoot: DOCUMENT_ROOT,
+        url,
+        preparedUrl: prepared.meta.preparedUrl ?? DEFAULT_URL,
+        password: preparedPassword,
+        preparedCredentials,
+        bundle,
+        log: statusLog,
+      });
+      return {
+        username: updated?.username ?? preparedCredentials?.username,
+        password: updated?.password ?? preparedPassword,
       };
+    };
+
+    if (preparedHit) {
+      debugLog(`Mounting prepared ${adapter.label} ${preparedHit.meta.version} via CoW overlay...`);
+      bundle = { version: preparedHit.meta.version, ...preparedHit.meta.bundleMeta };
       statusLog(`Configuring ${adapter.label}...`);
-      info =
-        (await adapter.reconfigurePrepared({
-          php,
-          documentRoot: DOCUMENT_ROOT,
-          url,
-          preparedUrl: preparedHit.meta.preparedUrl ?? 'http://127.0.0.1:8790',
-          password: preparedHit.meta.credentials?.password ?? password,
-          preparedCredentials: preparedHit.meta.credentials ?? null,
-          bundle,
-          log: statusLog,
-        })) ?? {};
+      info = await mountPreparedSite(preparedHit, preloadedPack);
     } else if (canUsePreparedCache) {
       bundle = await adapter.resolveBundle({ version: effectiveVersion, cacheDir: cacheDirForPrepared, log: statusLog });
-      const freshHint = await Promise.resolve(
-        adapter.resolvePreparedHint({ version: bundle.version ?? effectiveVersion, cacheDir: cacheDirForPrepared })
-      ).catch(() => null);
+      const freshHint = await resolvePreparedHint(bundle.version ?? effectiveVersion);
 
       if (freshHint?.fingerprint) {
         stagingDir = createPreparedStagingDir(cacheDirForPrepared);
         const unmountStaging = await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(stagingDir));
 
         await installSiteFiles(setup, { bundle });
-        const preparedUrl = 'http://127.0.0.1:8790';
-        const preparedPassword = randomPassword();
-        const preparedInfo = await configureSite(setup, { url: preparedUrl, password: preparedPassword, bundle });
+        const preparedInfo = await configureSite(setup, { url: DEFAULT_URL, password, bundle });
 
         // Pre-warm compiled CMS caches (DI containers, Twig/Fluid templates, autoloader maps) once.
         try {
-          const warmupHandler = new PHPRequestHandler({
-            php,
-            documentRoot: DOCUMENT_ROOT,
-            absoluteUrl: preparedUrl,
-            cookieStore: false,
-            getFileNotFoundAction: (relativePath) => adapter.getFileNotFoundAction(relativePath),
-          });
-          await warmupHandler.request({
-            url: adapter.warmupPath ?? '/',
-            method: 'GET',
-            headers: { host: '127.0.0.1:8790' },
-          });
+          await requestWarmupPage();
         } catch {
           // Best-effort warmup; never fail prepared-site build.
         }
 
         php.chdir('/');
-        if (typeof unmountStaging === 'function') {
-          await unmountStaging();
-        }
-
-        const preparedCredentials = {
-          username: preparedInfo.username ?? 'admin',
-          password: preparedInfo.password ?? preparedPassword,
-        };
+        await unmountStaging();
 
         const committed = commitPreparedSite({
           stagingDir,
@@ -510,8 +505,11 @@ async function bootSite({
           phpVersion: String(effectivePhp),
           fingerprint: freshHint.fingerprint,
           bundleMeta: freshHint.bundleMeta ?? {},
-          preparedUrl,
-          credentials: preparedCredentials,
+          preparedUrl: DEFAULT_URL,
+          credentials: {
+            username: preparedInfo.username ?? 'admin',
+            password: preparedInfo.password ?? password,
+          },
         });
         stagingDir = null;
 
@@ -529,22 +527,9 @@ async function bootSite({
             createOverlayFsMountHandler(committed.preparedDir, recordUpperDir, { recorder })
           );
           php.chdir(DOCUMENT_ROOT);
-          const recHandler = new PHPRequestHandler({
-            php,
-            documentRoot: DOCUMENT_ROOT,
-            absoluteUrl: 'http://127.0.0.1:8790',
-            cookieStore: false,
-            getFileNotFoundAction: (relativePath) => adapter.getFileNotFoundAction(relativePath),
-          });
-          await recHandler.request({
-            url: adapter.warmupPath ?? '/',
-            method: 'GET',
-            headers: { host: '127.0.0.1:8790' },
-          });
+          await requestWarmupPage();
           php.chdir('/');
-          if (typeof unmountRec === 'function') {
-            await unmountRec();
-          }
+          await unmountRec();
           writeHotPack(committed.preparedDir, recorder);
         } catch {
           // Best-effort hot-pack generation.
@@ -555,29 +540,7 @@ async function bootSite({
           removeDirForce(recordUpperDir);
         }
 
-        const freshPack = await loadHotPackAsync(committed.preparedDir);
-        preparedDirUsed = committed.preparedDir;
-        upperDir = mkdtempSync(join(tmpdir(), `cms-pg-cow-${adapter.name}-`));
-        rootMountHandler = createOverlayFsMountHandler(committed.preparedDir, upperDir, {
-          preloadedPack: freshPack,
-          sharedUpper: sharedRoot,
-        });
-        await php.mount(
-          DOCUMENT_ROOT,
-          rootMountHandler
-        );
-        php.chdir(DOCUMENT_ROOT);
-        info =
-          (await adapter.reconfigurePrepared({
-            php,
-            documentRoot: DOCUMENT_ROOT,
-            url,
-            preparedUrl: committed.meta.preparedUrl ?? preparedUrl,
-            password: committed.meta.credentials?.password ?? preparedCredentials.password,
-            preparedCredentials: committed.meta.credentials ?? preparedCredentials,
-            bundle,
-            log: statusLog,
-          })) ?? {};
+        info = await mountPreparedSite(committed, await loadHotPackAsync(committed.preparedDir));
       } else {
         await ensureEphemeralRootMounted();
         await installSiteFiles(setup, { bundle });
@@ -647,13 +610,7 @@ async function bootSite({
       await detectedAutoMount.postMount({ php, documentRoot: DOCUMENT_ROOT, url, log: statusLog });
     }
 
-    const handler = new PHPRequestHandler({
-      php,
-      documentRoot: DOCUMENT_ROOT,
-      absoluteUrl: url,
-      cookieStore: false,
-      getFileNotFoundAction: (relativePath) => adapter.getFileNotFoundAction(relativePath),
-    });
+    const handler = createHandler(url);
 
     if (loadedBlueprint) {
       await runBlueprint(
@@ -680,27 +637,23 @@ async function bootSite({
       php,
       handler,
       bundle,
-      info,
-      password,
+      version: bundle?.version ?? effectiveVersion,
+      username: info.username ?? 'admin',
+      password: info.password ?? password,
       loadedBlueprint,
-      detectedAutoMount,
       mounts: allMounts,
       rootHostDir,
       rootMountHandler,
       preparedDir: preparedDirUsed,
       upperDir,
       remoteSession,
-      effectivePhp: String(effectivePhp),
-      effectiveVersion,
+      phpVersion: String(effectivePhp),
       statusLog,
       debugLog,
-      releaseSiteLock: releaseAll,
+      dispose,
     };
   } catch (error) {
-    try {
-      php?.exit();
-    } catch {}
-    releaseAll();
+    dispose();
     throw error;
   }
 }
@@ -729,59 +682,129 @@ function listenOnce(server, listenPort, host) {
 }
 
 async function listenWithFallback(server, { port, host, autoPortFallback, adapter, quiet, log }) {
-  try {
-    await listenOnce(server, port, host);
-    return server.address()?.port ?? port;
-  } catch (error) {
-    if (error?.code !== 'EADDRINUSE' || !autoPortFallback || port === 0) {
-      if (error?.code === 'EADDRINUSE') {
-        const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
-        throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
-          code: 'port_in_use',
-          exitCode: EXIT_CODES.CONFLICT,
-          retryable: false,
-          recovery: `cms-playground start ${cmsFlag} --port=0`,
-          suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
-          cause: error,
-        });
-      }
-      throw error;
-    }
-
-    const candidates = [];
-    const maxCandidate = Math.min(port + 20, 65535);
-    for (let nextPort = port + 1; nextPort <= maxCandidate; nextPort++) {
+  const candidates = [port];
+  if (autoPortFallback && port !== 0) {
+    for (let nextPort = port + 1; nextPort <= Math.min(port + 20, 65535); nextPort++) {
       candidates.push(nextPort);
     }
     candidates.push(0);
+  }
 
-    for (const candidate of candidates) {
-      try {
-        await listenOnce(server, candidate, host);
-        const boundPort = server.address()?.port ?? candidate;
-        if (!quiet) {
-          log(`Port ${port} is in use; using port ${boundPort} instead.`);
-        }
-        return boundPort;
-      } catch (retryError) {
-        if (retryError?.code === 'EADDRINUSE' && candidate !== 0) {
-          continue;
-        }
-        if (retryError?.code === 'EADDRINUSE') {
-          const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
-          throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
-            code: 'port_in_use',
-            exitCode: EXIT_CODES.CONFLICT,
-            retryable: false,
-            recovery: `cms-playground start ${cmsFlag} --port=0`,
-            suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
-            cause: retryError,
-          });
-        }
-        throw retryError;
+  let portInUseError;
+  for (const candidate of candidates) {
+    try {
+      await listenOnce(server, candidate, host);
+    } catch (error) {
+      if (error?.code !== 'EADDRINUSE') {
+        throw error;
       }
+      portInUseError = error;
+      continue;
+    }
+
+    const boundPort = server.address()?.port ?? candidate;
+    if (candidate !== port && !quiet) {
+      log(`Port ${port} is in use; using port ${boundPort} instead.`);
+    }
+    return boundPort;
+  }
+
+  const cmsFlag = adapter?.name ? `--${adapter.name}` : '--joomla';
+  throw new PlaygroundError(`Port ${port} on ${host} is already in use`, {
+    code: 'port_in_use',
+    exitCode: EXIT_CODES.CONFLICT,
+    retryable: false,
+    recovery: `cms-playground start ${cmsFlag} --port=0`,
+    suggestions: ['Pass --port=0 to bind an ephemeral free port, or choose another --port.'],
+    cause: portInUseError,
+  });
+}
+
+function assertCliEntrypoint(adapter) {
+  if (!adapter?.cliEntrypoint) {
+    throw new PlaygroundError(
+      `${adapter?.label ?? 'This CMS'} adapter does not define a CLI entrypoint`,
+      {
+        code: 'unsupported_operation',
+        exitCode: EXIT_CODES.VALIDATION,
+        suggestions: ['Use `run-blueprint` with a `runPHP` step instead.'],
+      }
+    );
+  }
+}
+
+/**
+ * Runs the CMS's native CLI on a fresh PHP instance over an already prepared document root.
+ */
+async function execCmsCli({ adapter, phpVersion, rootMountHandler, mounts, args }) {
+  const php = await bootPhp({ phpVersion, extensions: adapter.phpExtensions });
+  try {
+    await php.mount(DOCUMENT_ROOT, rootMountHandler);
+    php.chdir(DOCUMENT_ROOT);
+
+    if (mounts.length > 0) {
+      await mountDirectories(php, mounts);
+    }
+
+    const response = await php.cli(['php', `${DOCUMENT_ROOT}/${adapter.cliEntrypoint}`, ...args.map(String)]);
+    const stdout = await response.stdoutText;
+    const stderr = await response.stderrText;
+    return { exitCode: await response.exitCode, stdout, stderr };
+  } finally {
+    try {
+      php.exit();
+    } catch {}
+  }
+}
+
+async function readRequestBody(request) {
+  const chunks = [];
+  for await (const chunk of request) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function sendText(response, status, text) {
+  response.statusCode = status;
+  response.setHeader('content-type', 'text/plain; charset=utf-8');
+  response.end(text);
+}
+
+function sendJson(response, status, payload) {
+  response.statusCode = status;
+  response.setHeader('content-type', 'application/json; charset=utf-8');
+  response.end(JSON.stringify(payload));
+}
+
+function sendMethodNotAllowed(response, allow) {
+  response.statusCode = 405;
+  response.setHeader('allow', allow);
+  response.end('Method Not Allowed');
+}
+
+function parseSyncRequest(rawBody) {
+  const invalidRequest = (message) =>
+    new PlaygroundError(message, { code: 'invalid_sync_request', exitCode: EXIT_CODES.VALIDATION });
+
+  let body;
+  try {
+    body = JSON.parse(rawBody || '{}');
+  } catch {
+    throw invalidRequest('Invalid JSON request body');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalidRequest('The request body must be a JSON object');
+  }
+
+  // Only an absent field takes its default. A null flag is an error, because a null dryRun must not push.
+  const { direction = 'push', force = false, dryRun = false, message = null } = body;
+  for (const [name, value] of Object.entries({ force, dryRun })) {
+    if (typeof value !== 'boolean') {
+      throw invalidRequest(`"${name}" must be true or false`);
     }
   }
+  return { direction, force, dryRun, message };
 }
 
 /**
@@ -923,17 +946,8 @@ export async function startPlayground({
     throw error;
   }
 
-  const {
-    php,
-    handler,
-    bundle,
-    info,
-    password,
-    loadedBlueprint,
-    effectivePhp,
-    effectiveVersion,
-    statusLog,
-  } = booted;
+  const { php, handler, bundle, version: siteVersion, phpVersion: sitePhp, username, password, loadedBlueprint, statusLog } =
+    booted;
 
   let workerPool = null;
   try {
@@ -941,11 +955,10 @@ export async function startPlayground({
     if (workerCount > 1) {
       workerPool = await createWorkerPool({
         count: workerCount,
-        primaryHandler: handler,
         adapter,
         url: boundUrl,
         workerConfig: {
-          phpVersion: effectivePhp,
+          phpVersion: sitePhp,
           extensions: adapter.phpExtensions ?? [],
           documentRoot: DOCUMENT_ROOT,
           url: boundUrl,
@@ -973,14 +986,18 @@ export async function startPlayground({
 
     const runExclusive = workerPool ? workerPool.runOnPrimary : serialized;
 
+    const assertOpen = () => {
+      if (isClosing) {
+        throw new PlaygroundError('Playground instance is shutting down', {
+          code: 'instance_closed',
+          exitCode: EXIT_CODES.CONFLICT,
+        });
+      }
+    };
+
     const triggerSync = booted.remoteSession
       ? async ({ direction = 'push', force = false, dryRun = false, message = null } = {}) => {
-          if (isClosing) {
-            throw new PlaygroundError('Playground instance is shutting down', {
-              code: 'instance_closed',
-              exitCode: EXIT_CODES.CONFLICT,
-            });
-          }
+          assertOpen();
           return await runExclusive(() =>
             booted.remoteSession.sync({ direction, force, dryRun, message })
           );
@@ -1014,183 +1031,120 @@ export async function startPlayground({
       }
     };
 
+    const handleLogin = async (request, response, started) => {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return sendMethodNotAllowed(response, 'GET, HEAD');
+      }
+
+      if (!password || password === '(unchanged)') {
+        return sendText(
+          response,
+          400,
+          'Auto-login is unavailable for unmanaged --site directories without generated credentials.\n'
+        );
+      }
+
+      const loginRes = await adapter.autoLogin({
+        dispatch,
+        url: boundUrl,
+        username,
+        password,
+        php,
+        documentRoot: DOCUMENT_ROOT,
+      });
+
+      if (loginRes?.cookies?.length) {
+        response.setHeader('set-cookie', loginRes.cookies);
+      }
+      if (loginRes?.location) {
+        response.setHeader('location', loginRes.location);
+      }
+      for (const [k, v] of Object.entries(loginRes?.headers ?? {})) {
+        response.setHeader(k, v);
+      }
+
+      response.statusCode = loginRes?.status ?? 302;
+      response.end(request.method === 'HEAD' ? undefined : (loginRes?.body ?? ''));
+      statusLog(`${request.method} /__login ${response.statusCode} ${Math.round(performance.now() - started)} ms`);
+    };
+
+    const handleSync = async (request, response, started) => {
+      if (request.method === 'GET') {
+        const { dirty, diff } = booted.remoteSession.getDiff();
+        return sendJson(response, 200, { enabled: true, ...booted.remoteSession.getStatus(), dirty, diff });
+      }
+
+      if (request.method !== 'POST') {
+        return sendMethodNotAllowed(response, 'GET, POST');
+      }
+
+      const rawBody = (await readRequestBody(request)).toString('utf8').trim();
+      let result;
+      try {
+        result = await triggerSync(parseSyncRequest(rawBody));
+      } catch (syncError) {
+        const status = SYNC_ERROR_STATUS[syncError?.code];
+        if (!status) {
+          throw syncError;
+        }
+        return sendJson(response, status, { ok: false, code: syncError.code, error: syncError.message });
+      }
+
+      sendJson(response, 200, result);
+      statusLog(`POST /__sync 200 ${Math.round(performance.now() - started)} ms (${result.status ?? 'ok'})`);
+    };
+
+    const handlePublish = async (request, response, started) => {
+      if (request.method === 'GET') {
+        return sendJson(response, 200, {
+          enabled: true,
+          target: publishConfig.target,
+          outputDir: resolve(publishConfig.outputDir),
+          baseUrl: publishConfig.baseUrl,
+          inProgress: publishInProgress,
+          lastPublish,
+        });
+      }
+
+      if (request.method !== 'POST') {
+        return sendMethodNotAllowed(response, 'GET, POST');
+      }
+
+      if (publishInProgress) {
+        return sendJson(response, 409, { ok: false, error: 'Publish already in progress' });
+      }
+
+      await triggerPublish();
+      sendJson(response, 200, lastPublish);
+      statusLog(`POST /__publish 200 ${Math.round(performance.now() - started)} ms (${lastPublish.filesWritten} files)`);
+    };
+
+    const controlRoutes = {
+      ...(autoLogin && { '/__login': handleLogin }),
+      ...(booted.remoteSession && { '/__sync': handleSync }),
+      ...(publishConfig && { '/__publish': handlePublish }),
+    };
+
     handleRequest = async (request, response) => {
       if (isClosing) {
-        response.statusCode = 503;
-        response.setHeader('content-type', 'text/plain; charset=utf-8');
-        response.end(request.method === 'HEAD' ? undefined : 'Server is shutting down.\n');
-        return;
+        return sendText(response, 503, 'Server is shutting down.\n');
       }
 
       const started = performance.now();
 
       try {
-        const parsedUrl = new URL(request.url, boundUrl);
+        const { pathname } = new URL(request.url, boundUrl);
+        const handleControl = controlRoutes[pathname.replace(/\/$/, '')];
 
-        if (autoLogin && (parsedUrl.pathname === '/__login' || parsedUrl.pathname === '/__login/')) {
-          if (request.method !== 'GET' && request.method !== 'HEAD') {
-            response.statusCode = 405;
-            response.setHeader('allow', 'GET, HEAD');
-            response.end('Method Not Allowed');
-            return;
-          }
-
-          const effectiveUsername = info.username ?? 'admin';
-          const effectivePassword = info.password ?? password;
-          if (!effectivePassword || effectivePassword === '(unchanged)') {
-            response.statusCode = 400;
-            response.setHeader('content-type', 'text/plain; charset=utf-8');
-            response.end('Auto-login is unavailable for unmanaged --site directories without generated credentials.\n');
-            return;
-          }
-
-          const loginRes = await adapter.autoLogin({
-            dispatch,
-            url: boundUrl,
-            username: effectiveUsername,
-            password: effectivePassword,
-            php,
-            documentRoot: DOCUMENT_ROOT,
-          });
-
-          if (loginRes?.cookies?.length) {
-            response.setHeader('set-cookie', loginRes.cookies);
-          }
-          if (loginRes?.location) {
-            response.setHeader('location', loginRes.location);
-          }
-          for (const [k, v] of Object.entries(loginRes?.headers ?? {})) {
-            response.setHeader(k, v);
-          }
-
-          response.statusCode = loginRes?.status ?? 302;
-          response.end(request.method === 'HEAD' ? undefined : (loginRes?.body ?? ''));
-          statusLog(`${request.method} /__login ${response.statusCode} ${Math.round(performance.now() - started)} ms`);
+        if (handleControl) {
+          await handleControl(request, response, started);
           return;
-        }
-
-        // Control endpoint for on-demand remote state sync when --remote-mount is active.
-        if (booted.remoteSession && (parsedUrl.pathname === '/__sync' || parsedUrl.pathname === '/__sync/')) {
-          if (request.method === 'GET') {
-            const status = booted.remoteSession.getStatus();
-            const { dirty, diff } = booted.remoteSession.getDiff();
-            const payload = JSON.stringify({
-              enabled: true,
-              ...status,
-              dirty,
-              diff,
-            });
-            response.statusCode = 200;
-            response.setHeader('content-type', 'application/json; charset=utf-8');
-            response.end(payload);
-            return;
-          }
-
-          if (request.method === 'POST') {
-            const bodyChunks = [];
-            for await (const chunk of request) {
-              bodyChunks.push(chunk);
-            }
-            const rawBody = Buffer.concat(bodyChunks).toString('utf8').trim();
-            let syncReq = {};
-            if (rawBody) {
-              try {
-                syncReq = JSON.parse(rawBody);
-              } catch {
-                response.statusCode = 400;
-                response.setHeader('content-type', 'application/json; charset=utf-8');
-                response.end(JSON.stringify({ ok: false, error: 'Invalid JSON request body' }));
-                return;
-              }
-            }
-
-            try {
-              const result = await triggerSync({
-                direction: syncReq.direction ?? 'push',
-                force: Boolean(syncReq.force),
-                dryRun: Boolean(syncReq.dryRun),
-                message: syncReq.message ?? null,
-              });
-              response.statusCode = 200;
-              response.setHeader('content-type', 'application/json; charset=utf-8');
-              response.end(JSON.stringify(result));
-              statusLog(`POST /__sync 200 ${Math.round(performance.now() - started)} ms (${result.status ?? 'ok'})`);
-              return;
-            } catch (syncError) {
-              if (syncError?.code === 'remote_sync_busy' || syncError?.code === 'remote_conflict') {
-                response.statusCode = 409;
-                response.setHeader('content-type', 'application/json; charset=utf-8');
-                response.end(JSON.stringify({ ok: false, code: syncError.code, error: syncError.message }));
-                return;
-              }
-              if (syncError?.code === 'invalid_sync_direction') {
-                response.statusCode = 400;
-                response.setHeader('content-type', 'application/json; charset=utf-8');
-                response.end(JSON.stringify({ ok: false, code: syncError.code, error: syncError.message }));
-                return;
-              }
-              throw syncError;
-            }
-          }
-
-          response.statusCode = 405;
-          response.setHeader('allow', 'GET, POST');
-          response.end('Method Not Allowed');
-          return;
-        }
-
-        // Control endpoint for on-demand static publishing when --publish-static is active.
-        if (publishConfig) {
-          if (parsedUrl.pathname === '/__publish' || parsedUrl.pathname === '/__publish/') {
-            if (request.method === 'GET') {
-              const payload = JSON.stringify({
-                enabled: true,
-                target: publishConfig.target,
-                outputDir: resolve(publishConfig.outputDir),
-                baseUrl: publishConfig.baseUrl,
-                inProgress: publishInProgress,
-                lastPublish,
-              });
-              response.statusCode = 200;
-              response.setHeader('content-type', 'application/json; charset=utf-8');
-              response.end(payload);
-              return;
-            }
-
-            if (request.method === 'POST') {
-              if (publishInProgress) {
-                response.statusCode = 409;
-                response.setHeader('content-type', 'application/json; charset=utf-8');
-                response.end(JSON.stringify({ ok: false, error: 'Publish already in progress' }));
-                return;
-              }
-
-              const result = await triggerPublish();
-              const { manifest: _omitManifest, ...summary } = result;
-              response.statusCode = 200;
-              response.setHeader('content-type', 'application/json; charset=utf-8');
-              response.end(JSON.stringify(summary));
-              statusLog(`POST /__publish 200 ${Math.round(performance.now() - started)} ms (${summary.filesWritten} files)`);
-              return;
-            }
-
-            response.statusCode = 405;
-            response.setHeader('allow', 'GET, POST');
-            response.end('Method Not Allowed');
-            return;
-          }
-        }
-
-        const chunks = [];
-
-        for await (const chunk of request) {
-          chunks.push(chunk);
         }
 
         const headers = Object.fromEntries(
           Object.entries(request.headers).map(([name, value]) => [name, Array.isArray(value) ? value.join(', ') : value])
         );
-        const body = Buffer.concat(chunks);
+        const body = await readRequestBody(request);
         const dispatched = await dispatch({
           url: request.url,
           method: request.method,
@@ -1219,71 +1173,21 @@ export async function startPlayground({
     };
 
     const runCli = async (args = []) => {
-      if (!adapter?.cliEntrypoint) {
-        throw new PlaygroundError(
-          `${adapter?.label ?? 'This CMS'} adapter does not define a CLI entrypoint`,
-          {
-            code: 'unsupported_operation',
-            exitCode: EXIT_CODES.VALIDATION,
-            suggestions: ['Use `run-blueprint` with a `runPHP` step instead.'],
-          }
-        );
-      }
-      if (isClosing) {
-        throw new PlaygroundError('Playground instance is shutting down', {
-          code: 'instance_closed',
-          exitCode: EXIT_CODES.CONFLICT,
-        });
-      }
+      assertCliEntrypoint(adapter);
+      assertOpen();
 
       return await runExclusive(async () => {
-        if (isClosing) {
-          throw new PlaygroundError('Playground instance is shutting down', {
-            code: 'instance_closed',
-            exitCode: EXIT_CODES.CONFLICT,
-          });
-        }
+        assertOpen();
 
-        const cliPhp = await bootPhp({ phpVersion: effectivePhp, extensions: adapter.phpExtensions });
-        try {
-          if (booted.rootMountHandler) {
-            await cliPhp.mount(DOCUMENT_ROOT, booted.rootMountHandler);
-          } else if (booted.rootHostDir) {
-            const { createNodeFsMountHandler } = await loadPhpWasm();
-            await cliPhp.mount(DOCUMENT_ROOT, createNodeFsMountHandler(booted.rootHostDir));
-          } else {
-            throw new PlaygroundError('Playground instance has no mountable document root for CLI execution', {
-              code: 'unsupported_operation',
-              exitCode: EXIT_CODES.VALIDATION,
-            });
-          }
-
-          cliPhp.chdir(DOCUMENT_ROOT);
-
-          if (booted.mounts.length > 0) {
-            await mountDirectories(cliPhp, booted.mounts);
-          }
-
-          const response = await cliPhp.cli([
-            'php',
-            `${DOCUMENT_ROOT}/${adapter.cliEntrypoint}`,
-            ...args.map(String),
-          ]);
-          const stdout = await response.stdoutText;
-          const stderr = await response.stderrText;
-
-          return {
-            exitCode: await response.exitCode,
-            stdout,
-            stderr,
-            version: bundle?.version ?? effectiveVersion,
-            phpVersion: effectivePhp,
-          };
-        } finally {
-          try {
-            cliPhp.exit();
-          } catch {}
-        }
+        const { createNodeFsMountHandler } = await loadPhpWasm();
+        const output = await execCmsCli({
+          adapter,
+          phpVersion: sitePhp,
+          rootMountHandler: booted.rootMountHandler ?? createNodeFsMountHandler(booted.rootHostDir),
+          mounts: booted.mounts,
+          args,
+        });
+        return { ...output, version: siteVersion, phpVersion: sitePhp };
       });
     };
 
@@ -1320,10 +1224,7 @@ export async function startPlayground({
           }
         }
       } finally {
-        try {
-          php.exit();
-        } catch {}
-        booted.releaseSiteLock({ keepRemoteSite });
+        booted.dispose({ keepRemoteSite });
       }
     }
 
@@ -1340,10 +1241,10 @@ export async function startPlayground({
       syncUrl: booted.remoteSession ? `${boundUrl}/__sync` : null,
       remoteMount: booted.remoteSession ? booted.remoteSession.getStatus() : null,
       triggerSync,
-      username: info.username ?? 'admin',
-      password: info.password ?? password,
-      version: bundle?.version ?? effectiveVersion,
-      phpVersion: effectivePhp,
+      username,
+      password,
+      version: siteVersion,
+      phpVersion: sitePhp,
       workers: workerCount,
       mounts: booted.mounts,
       php,
@@ -1358,10 +1259,7 @@ export async function startPlayground({
     if (workerPool) {
       await workerPool.close().catch(() => {});
     }
-    try {
-      php.exit();
-    } catch {}
-    booted.releaseSiteLock?.();
+    booted.dispose();
     if (server) {
       await closeHttpServer(server);
     }
@@ -1413,16 +1311,13 @@ export async function runBlueprintHeadless({
 
   try {
     return {
-      version: booted.bundle?.version ?? booted.effectiveVersion,
-      phpVersion: booted.effectivePhp,
+      version: booted.version,
+      phpVersion: booted.phpVersion,
       stepsRun: booted.loadedBlueprint?.blueprint?.steps?.length ?? 0,
       mounts: booted.mounts,
     };
   } finally {
-    try {
-      booted.php.exit();
-    } catch {}
-    booted.releaseSiteLock?.();
+    booted.dispose();
   }
 }
 
@@ -1484,15 +1379,12 @@ export async function buildSnapshot({
     return {
       outputPath: absOutput,
       bytes: zipBytes.byteLength,
-      version: booted.bundle?.version ?? booted.effectiveVersion,
-      phpVersion: booted.effectivePhp,
+      version: booted.version,
+      phpVersion: booted.phpVersion,
       mounts: booted.mounts,
     };
   } finally {
-    try {
-      booted.php.exit();
-    } catch {}
-    booted.releaseSiteLock?.();
+    booted.dispose();
   }
 }
 
@@ -1501,7 +1393,7 @@ export async function buildSnapshot({
  */
 export async function publishStatic({
   adapter,
-  url = 'http://127.0.0.1:8790',
+  url = DEFAULT_URL,
   blueprintSource = null,
   version = null,
   phpVersion = null,
@@ -1554,15 +1446,12 @@ export async function publishStatic({
     const result = await publishSite({ booted, adapter, dispatch, siteUrl: url, publisher, config });
     return {
       ...result,
-      version: booted.bundle?.version ?? booted.effectiveVersion,
-      phpVersion: booted.effectivePhp,
+      version: booted.version,
+      phpVersion: booted.phpVersion,
       mounts: booted.mounts,
     };
   } finally {
-    try {
-      booted.php.exit();
-    } catch {}
-    booted.releaseSiteLock?.();
+    booted.dispose();
   }
 }
 
@@ -1659,87 +1548,49 @@ export async function runCmsCli({
   quiet = false,
   log = () => {},
 }) {
-  if (!adapter?.cliEntrypoint) {
-    throw new PlaygroundError(
-      `${adapter?.label ?? 'This CMS'} adapter does not define a CLI entrypoint`,
-      {
-        code: 'unsupported_operation',
-        exitCode: EXIT_CODES.VALIDATION,
-        suggestions: ['Use `run-blueprint` with a `runPHP` step instead.'],
-      }
-    );
-  }
+  assertCliEntrypoint(adapter);
 
   let tempSiteDir = null;
-  let hostSiteDir = site ? resolve(site) : null;
-  let releaseSiteLock = null;
+  let booted = null;
 
   try {
-    if (!hostSiteDir) {
+    if (!site) {
       // @php-wasm cannot call php.cli() after php.run() on the same WASM instance.
       // Stage bundle unpack + configure into a temp directory via bootSite(),
       // then run php.cli() on a fresh PHP instance mounted to that directory.
       tempSiteDir = mkdtempSync(join(tmpdir(), 'cms-playground-cli-'));
-      hostSiteDir = tempSiteDir;
     }
 
-    const booted = await bootSite({
+    booted = await bootSite({
       adapter,
       version,
       phpVersion,
       site,
       reset,
-      stageDir: site ? null : hostSiteDir,
+      stageDir: tempSiteDir,
       mountsBeforeInstall,
-      mounts: [],
       autoMount,
       blueprintSource,
       verbosity,
       quiet,
       log,
     });
-    releaseSiteLock = booted.releaseSiteLock;
-
-    const effectivePhp = booted.effectivePhp;
-    const allMounts = [
-      ...mountsBeforeInstall,
-      ...(booted.detectedAutoMount?.mounts ?? []),
-      ...mounts,
-    ];
 
     try {
       booted.php.exit();
     } catch {}
 
-    const php = await bootPhp({ phpVersion: effectivePhp, extensions: adapter.phpExtensions });
-
-    try {
-      const { createNodeFsMountHandler } = await loadPhpWasm();
-      await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(hostSiteDir));
-      php.chdir(DOCUMENT_ROOT);
-
-      if (allMounts.length > 0) {
-        await mountDirectories(php, allMounts);
-      }
-
-      const response = await php.cli(['php', `${DOCUMENT_ROOT}/${adapter.cliEntrypoint}`, ...args]);
-      const stdout = await response.stdoutText;
-      const stderr = await response.stderrText;
-
-      return {
-        exitCode: await response.exitCode,
-        stdout,
-        stderr,
-        version: booted.bundle?.version ?? booted.effectiveVersion,
-        phpVersion: effectivePhp,
-      };
-    } finally {
-      try {
-        php.exit();
-      } catch {}
-    }
+    const { createNodeFsMountHandler } = await loadPhpWasm();
+    const output = await execCmsCli({
+      adapter,
+      phpVersion: booted.phpVersion,
+      rootMountHandler: createNodeFsMountHandler(booted.rootHostDir),
+      mounts: [...booted.mounts, ...mounts],
+      args,
+    });
+    return { ...output, version: booted.version, phpVersion: booted.phpVersion };
   } finally {
-    releaseSiteLock?.();
+    booted?.dispose();
     if (tempSiteDir) {
       rmSync(tempSiteDir, { recursive: true, force: true });
     }

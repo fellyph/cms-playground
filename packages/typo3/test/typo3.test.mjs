@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
-import { bootPhp, createRemoteSyncSession } from '@cms-playground/core';
+import { bootPhp, createRemoteSyncSession, runPhpCode, runPhpWithData } from '@cms-playground/core';
 import {
   detectTypo3AutoMount,
   ensureTypo3Password,
@@ -49,6 +49,11 @@ describe('@cms-playground/typo3', () => {
     assert.throws(() => typo3DownloadUrl('../evil'), /Invalid TYPO3 version/);
   });
 
+  it('requests the intl PHP extension and exposes the TYPO3 CLI entrypoint', () => {
+    assert.ok(typo3Adapter.phpExtensions.includes('intl'));
+    assert.equal(typo3Adapter.cliEntrypoint, 'typo3/sysext/core/bin/typo3');
+  });
+
   it('routes non-PHP paths to /index.php and missing .php files to 404', () => {
     assert.deepEqual(typo3Adapter.getFileNotFoundAction('/typo3'), {
       type: 'internal-redirect',
@@ -59,11 +64,6 @@ describe('@cms-playground/typo3', () => {
       uri: '/index.php',
     });
     assert.deepEqual(typo3Adapter.getFileNotFoundAction('/missing.php'), { type: '404' });
-  });
-
-  it('requests the intl PHP extension and exposes the TYPO3 CLI entrypoint', () => {
-    assert.ok(typo3Adapter.phpExtensions.includes('intl'));
-    assert.equal(typo3Adapter.cliEntrypoint, 'typo3/sysext/core/bin/typo3');
   });
 
   it('ensures generated passwords satisfy TYPO3 13 password policy', () => {
@@ -256,6 +256,56 @@ describe('@cms-playground/typo3', () => {
       assert.equal(res2.mounts[0].vfsPath, '/var/www/html/typo3conf/ext/legacy_ext');
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sets the given password on a prepared site only when it has no stored credentials', async () => {
+    const php = await bootPhp();
+    const documentRoot = '/var/www/html';
+    const options = { php, documentRoot, url: 'http://127.0.0.1:8790', preparedUrl: 'http://127.0.0.1:8790' };
+    const accepts = async (password) => {
+      const { text } = await runPhpWithData(
+        php,
+        { password },
+        `
+        $db = new PDO('sqlite:/var/www/html/typo3conf/cms.sqlite');
+        $hash = $db->query("SELECT password FROM be_users")->fetchColumn();
+        $digest = base64_encode(hash('sha384', $data['password'], true));
+        $cost = password_get_info($hash)['options']['cost'] ?? 0;
+        echo password_verify($digest, $hash) && $cost >= 10 ? 'yes' : 'no';
+        `
+      );
+      return text === 'yes';
+    };
+    try {
+      php.mkdir('/var/www/html/typo3conf/system');
+      php.writeFile(
+        '/var/www/html/typo3conf/system/settings.php',
+        "<?php return ['DB' => ['Connections' => ['Default' => ['path' => '/var/www/html/typo3conf/cms.sqlite']]]];"
+      );
+      await runPhpCode(
+        php,
+        `
+        $db = new PDO('sqlite:/var/www/html/typo3conf/cms.sqlite');
+        $db->exec("CREATE TABLE be_users (username TEXT, password TEXT, deleted INT)");
+        $db->exec("INSERT INTO be_users VALUES ('admin', 'old', 0)");
+        `
+      );
+
+      const preparedCredentials = { username: 'editor', password: 'stored' };
+      assert.deepEqual(
+        await typo3Adapter.reconfigurePrepared({ ...options, password: 'new-secret', preparedCredentials }),
+        preparedCredentials
+      );
+      assert.equal(await accepts(ensureTypo3Password('new-secret')), false);
+
+      assert.deepEqual(
+        await typo3Adapter.reconfigurePrepared({ ...options, password: 'new-secret', preparedCredentials: null }),
+        { username: 'admin', password: ensureTypo3Password('new-secret') }
+      );
+      assert.equal(await accepts(ensureTypo3Password('new-secret')), true);
+    } finally {
+      php.exit();
     }
   });
 });

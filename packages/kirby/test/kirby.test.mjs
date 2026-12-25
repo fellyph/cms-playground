@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { bootPhp } from '@cms-playground/core';
+import { bootPhp, runPhpWithData } from '@cms-playground/core';
 import {
   detectKirbyAutoMount,
   kirbyAdapter,
@@ -92,6 +92,41 @@ describe('@cms-playground/kirby', () => {
       assert.equal(siteRes.mounts[0].vfsPath, '/var/www/html/site');
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sets the given password on a prepared site only when it has no stored credentials', async () => {
+    const php = await bootPhp();
+    const documentRoot = '/var/www/html';
+    const options = { php, documentRoot, url: 'http://127.0.0.1:8790', preparedUrl: 'http://127.0.0.1:8790' };
+    const accepts = async (password) => {
+      const { text } = await runPhpWithData(
+        php,
+        { password },
+        `
+        echo password_verify($data['password'], file_get_contents('/var/www/html/site/accounts/abc/.htpasswd')) ? 'yes' : 'no';
+        `
+      );
+      return text === 'yes';
+    };
+    try {
+      php.mkdir('/var/www/html/site/accounts/abc');
+      php.writeFile('/var/www/html/site/accounts/abc/.htpasswd', 'old');
+
+      const preparedCredentials = { username: 'editor', password: 'stored' };
+      assert.deepEqual(
+        await kirbyAdapter.reconfigurePrepared({ ...options, password: 'new-secret', preparedCredentials }),
+        preparedCredentials
+      );
+      assert.equal(await accepts('new-secret'), false);
+
+      assert.deepEqual(
+        await kirbyAdapter.reconfigurePrepared({ ...options, password: 'new-secret', preparedCredentials: null }),
+        { username: 'admin@example.com', password: 'new-secret' }
+      );
+      assert.equal(await accepts('new-secret'), true);
+    } finally {
+      php.exit();
     }
   });
 });

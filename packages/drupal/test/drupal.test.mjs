@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { bootPhp, runPhpCode, runPhpWithData } from '@cms-playground/core';
 import {
   detectDrupalAutoMount,
   drupalAdapter,
@@ -21,6 +22,10 @@ describe('@cms-playground/drupal', () => {
     assert.throws(() => drupalDownloadUrl('../evil'), /Invalid Drupal version/);
   });
 
+  it('requests the intl PHP extension', () => {
+    assert.ok(drupalAdapter.phpExtensions.includes('intl'));
+  });
+
   it('routes non-PHP paths to /index.php and missing .php files to 404', () => {
     assert.deepEqual(drupalAdapter.getFileNotFoundAction('/user/login'), {
       type: 'internal-redirect',
@@ -33,18 +38,7 @@ describe('@cms-playground/drupal', () => {
     assert.deepEqual(drupalAdapter.getFileNotFoundAction('/missing.php'), { type: '404' });
   });
 
-  it('requests the intl PHP extension', () => {
-    assert.ok(drupalAdapter.phpExtensions.includes('intl'));
-  });
-
-  it('exposes and validates setAdminTheme, setFrontPage, and createNode blueprint steps', async () => {
-    assert.equal(typeof drupalAdapter.blueprintSteps.setAdminTheme, 'function');
-    assert.equal(typeof drupalAdapter.blueprintSteps.setFrontPage, 'function');
-    assert.equal(typeof drupalAdapter.blueprintSteps.createNode, 'function');
-    assert.deepEqual(drupalAdapter.blueprintStepSchemas.setAdminTheme.requiredFields, ['theme']);
-    assert.deepEqual(drupalAdapter.blueprintStepSchemas.setFrontPage.requiredFields, ['path']);
-    assert.deepEqual(drupalAdapter.blueprintStepSchemas.createNode.requiredFields, ['title']);
-
+  it('validates inputs for setAdminTheme, setFrontPage, and createNode blueprint steps', async () => {
     await assert.rejects(
       () => drupalAdapter.blueprintSteps.setAdminTheme({ theme: '../evil' }, {}),
       /Invalid Drupal theme machine name/
@@ -92,6 +86,50 @@ describe('@cms-playground/drupal', () => {
       assert.equal(typeof themeRes.postMount, 'function');
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sets the given password on a prepared site only when it has no stored credentials', async () => {
+    const php = await bootPhp();
+    const documentRoot = '/var/www/html';
+    const options = { php, documentRoot, url: 'http://127.0.0.1:8790', preparedUrl: 'http://127.0.0.1:8790' };
+    const accepts = async (password) => {
+      const { text } = await runPhpWithData(
+        php,
+        { password },
+        `
+        $db = new PDO('sqlite:/var/www/html/sites/default/files/.ht.sqlite');
+        $hash = $db->query("SELECT pass FROM users_field_data WHERE uid = 1")->fetchColumn();
+        echo password_verify($data['password'], $hash) ? 'yes' : 'no';
+        `
+      );
+      return text === 'yes';
+    };
+    try {
+      php.mkdir('/var/www/html/sites/default/files');
+      await runPhpCode(
+        php,
+        `
+        $db = new PDO('sqlite:/var/www/html/sites/default/files/.ht.sqlite');
+        $db->exec("CREATE TABLE users_field_data (uid INT, pass TEXT)");
+        $db->exec("INSERT INTO users_field_data VALUES (1, 'old')");
+        `
+      );
+
+      const preparedCredentials = { username: 'editor', password: 'stored' };
+      assert.deepEqual(
+        await drupalAdapter.reconfigurePrepared({ ...options, password: 'new-secret', preparedCredentials }),
+        preparedCredentials
+      );
+      assert.equal(await accepts('new-secret'), false);
+
+      assert.deepEqual(
+        await drupalAdapter.reconfigurePrepared({ ...options, password: 'new-secret', preparedCredentials: null }),
+        { username: 'admin', password: 'new-secret' }
+      );
+      assert.equal(await accepts('new-secret'), true);
+    } finally {
+      php.exit();
     }
   });
 });

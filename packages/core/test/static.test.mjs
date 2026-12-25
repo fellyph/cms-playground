@@ -295,6 +295,7 @@ describe('@cms-playground/core static publishing', () => {
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const options = { adapter: testAdapter, quiet: true };
     const headless = await publishStatic({ ...options, outputDir: join(root, 'headless') });
+    assert.deepEqual(headless.manifest.cms, { name: testAdapter.name, version: '1.0', phpVersion: '8.4' });
     const liveDir = join(root, 'live');
     const live = await startPlayground({ ...options, port: 0, publishStatic: liveDir });
     t.after(() => live.close());

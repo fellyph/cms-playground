@@ -16,22 +16,21 @@ import {
   startPlayground,
 } from '@cms-playground/core';
 import { loadDocsCatalog, queryDocs } from './docs.js';
-import { buildCliMap } from './map.js';
-import { summarizeHtmlBody } from './fetch.js';
+import { extractPhpErrors, summarizeHtmlBody } from './fetch.js';
+import { resolveAutoMount, resolveMaybeUrl } from './inputs.js';
+import { buildCliMap, describeAdapter } from './map.js';
+import { parseToolArguments } from './tool-arguments.js';
 
-export const MCP_SERVER_INFO = Object.freeze({
+const MCP_SERVER_INFO = Object.freeze({
   name: 'cms-playground',
   version: '0.1.0',
 });
 
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-03-26', '2024-11-05']);
-export const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-03-26', '2024-11-05']);
+const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const MAX_LOG_LINES = 500;
 const MAX_FETCH_BODY_BYTES = 64 * 1024;
-
-const PHP_ERROR_REGEX =
-  /(?:^|\b)(?:Fatal error|Parse error|Warning|Notice|Deprecated|Uncaught [A-Za-z0-9_\\]+):\s*.+/gm;
 
 export const MCP_TOOLS = Object.freeze([
   {
@@ -262,39 +261,8 @@ export const MCP_TOOLS = Object.freeze([
   },
 ]);
 
-function resolveMaybeUrl(value, baseDir) {
-  if (!value) {
-    return null;
-  }
-  if (/^https?:\/\//i.test(value)) {
-    return value;
-  }
-  return resolve(baseDir, value);
-}
-
-function resolveAutoMount(autoMount, baseDir) {
-  if (!autoMount) {
-    return null;
-  }
-  if (autoMount === true) {
-    return baseDir;
-  }
-  return resolve(baseDir, autoMount);
-}
-
-function parseMountList(list, baseDir) {
-  if (!Array.isArray(list)) {
-    return [];
-  }
+function parseMountList(list = [], baseDir) {
   return list.map((spec) => parseMountSpec(spec, baseDir));
-}
-
-function extractPhpErrors(text) {
-  if (!text) {
-    return [];
-  }
-  const matches = text.match(PHP_ERROR_REGEX) ?? [];
-  return Array.from(new Set(matches.map((line) => line.trim())));
 }
 
 function appendLog(buffer, message) {
@@ -357,7 +325,7 @@ export function createMcpServer(deps = {}) {
   let nextId = 1;
 
   function requireAdapter(cmsName) {
-    if (!cmsName || typeof cmsName !== 'string') {
+    if (!cmsName) {
       throw new PlaygroundError('Parameter "cms" is required.', {
         code: 'missing_cms',
         exitCode: EXIT_CODES.VALIDATION,
@@ -377,7 +345,7 @@ export function createMcpServer(deps = {}) {
   }
 
   function requireInstance(id) {
-    if (!id || typeof id !== 'string') {
+    if (!id) {
       throw new PlaygroundError('Parameter "id" is required.', {
         code: 'missing_option',
         exitCode: EXIT_CODES.VALIDATION,
@@ -410,46 +378,43 @@ export function createMcpServer(deps = {}) {
     return entries.map((e) => e.id);
   }
 
-  async function callTool(name, args = {}) {
+  /** Boot options shared by every tool that starts a site from its arguments. */
+  function siteOptions(args) {
+    return {
+      version: args.version ?? null,
+      phpVersion: args.php ?? null,
+      site: args.site ? resolve(baseDir, args.site) : null,
+      mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
+      mounts: parseMountList(args.mounts, baseDir),
+      autoMount: resolveAutoMount(args.autoMount, baseDir),
+      blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
+      verbosity: args.verbosity ?? 'normal',
+      quiet: args.verbosity === 'quiet',
+    };
+  }
+
+  async function callTool(name, args) {
     switch (name) {
       case 'list_adapters': {
-        const adapters = listAdaptersImpl().map((adapter) => ({
-          name: adapter.name,
-          aliases: [...(adapter.aliases ?? [])],
-          label: adapter.label,
-          defaultVersion: adapter.defaultVersion ?? null,
-          defaultPhp: adapter.defaultPhp ?? null,
-          supportedPhp: [...(adapter.supportedPhp ?? [])],
-          adminPath: adapter.adminPath ?? '/',
-          cliEntrypoint: adapter.cliEntrypoint ?? null,
-        }));
+        const adapters = listAdaptersImpl().map(describeAdapter);
         return { adapters };
       }
 
       case 'start_playground': {
         const adapter = requireAdapter(args.cms);
         const logs = [];
-        const sitePath = args.site ? resolve(baseDir, args.site) : null;
+        const options = siteOptions(args);
 
         const instance = await startPlaygroundImpl({
           adapter,
-          version: args.version ?? null,
-          phpVersion: args.php ?? null,
+          ...options,
           port: args.port ?? 0,
           host: args.host ?? '127.0.0.1',
-          site: sitePath,
-          mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
-          mounts: parseMountList(args.mounts, baseDir),
-          autoMount: resolveAutoMount(args.autoMount, baseDir),
-          blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
-          verbosity: args.verbosity ?? 'normal',
-          quiet: args.verbosity === 'quiet',
           log: (msg) => appendLog(logs, msg),
         });
 
-        const id = `pg_${nextId++}`;
-        instances.set(id, {
-          id,
+        const summary = {
+          id: `pg_${nextId++}`,
           cms: adapter.name,
           label: adapter.label,
           version: instance.version,
@@ -458,23 +423,10 @@ export function createMcpServer(deps = {}) {
           adminUrl: instance.adminUrl,
           username: instance.username,
           password: instance.password,
-          site: sitePath,
-          instance,
-          logs,
-        });
-
-        return {
-          id,
-          cms: adapter.name,
-          label: adapter.label,
-          version: instance.version,
-          phpVersion: instance.phpVersion,
-          url: instance.url,
-          adminUrl: instance.adminUrl,
-          username: instance.username,
-          password: instance.password,
-          mounts: instance.mounts ?? [],
         };
+        instances.set(summary.id, { ...summary, site: options.site, instance, logs });
+
+        return { ...summary, mounts: instance.mounts ?? [] };
       }
 
       case 'stop_playground': {
@@ -507,8 +459,8 @@ export function createMcpServer(deps = {}) {
         const catalog = loadDocsCatalogImpl();
         const result = queryDocsImpl(
           {
-            query: typeof args.query === 'string' && args.query.trim() ? [args.query] : [],
-            all: Boolean(args.all),
+            query: args.query?.trim() ? [args.query] : [],
+            all: args.all ?? false,
           },
           catalog
         );
@@ -522,7 +474,14 @@ export function createMcpServer(deps = {}) {
       }
 
       case 'publish_static': {
-        const outputDir = resolve(baseDir, args.outputDir ?? './dist');
+        const publishOptions = {
+          outputDir: resolve(baseDir, args.outputDir ?? './dist'),
+          target: args.target ?? 'local',
+          baseUrl: args.baseUrl ?? null,
+          clean: args.clean ?? false,
+          maxPages: args.maxPages ?? 500,
+          exclude: args.exclude ?? [],
+        };
         if (args.id) {
           const entry = requireInstance(args.id);
           if (typeof entry.instance.publish !== 'function') {
@@ -531,14 +490,7 @@ export function createMcpServer(deps = {}) {
               exitCode: EXIT_CODES.VALIDATION,
             });
           }
-          const published = await entry.instance.publish({
-            outputDir,
-            target: args.target ?? 'local',
-            baseUrl: args.baseUrl ?? null,
-            clean: Boolean(args.clean),
-            maxPages: args.maxPages ?? 500,
-            exclude: Array.isArray(args.exclude) ? args.exclude : [],
-          });
+          const published = await entry.instance.publish(publishOptions);
           const { manifest: _omitManifest, ...summary } = published;
           return { cms: entry.cms, ...summary };
         }
@@ -547,19 +499,8 @@ export function createMcpServer(deps = {}) {
           const adapter = requireAdapter(args.cms);
           const published = await publishStaticImpl({
             adapter,
-            outputDir,
-            target: args.target ?? 'local',
-            baseUrl: args.baseUrl ?? null,
-            clean: Boolean(args.clean),
-            maxPages: args.maxPages ?? 500,
-            exclude: Array.isArray(args.exclude) ? args.exclude : [],
-            blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
-            version: args.version ?? null,
-            phpVersion: args.php ?? null,
-            site: args.site ? resolve(baseDir, args.site) : null,
-            mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
-            mounts: parseMountList(args.mounts, baseDir),
-            autoMount: resolveAutoMount(args.autoMount, baseDir),
+            ...publishOptions,
+            ...siteOptions(args),
             verbosity: 'quiet',
             quiet: true,
             log: () => {},
@@ -577,7 +518,7 @@ export function createMcpServer(deps = {}) {
 
       case 'run_blueprint': {
         const adapter = requireAdapter(args.cms);
-        if (!args.blueprint || typeof args.blueprint !== 'string') {
+        if (!args.blueprint) {
           throw new PlaygroundError('Parameter "blueprint" is required.', {
             code: 'missing_option',
             exitCode: EXIT_CODES.VALIDATION,
@@ -587,15 +528,7 @@ export function createMcpServer(deps = {}) {
         const logs = [];
         const result = await runBlueprintHeadlessImpl({
           adapter,
-          blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
-          version: args.version ?? null,
-          phpVersion: args.php ?? null,
-          site: args.site ? resolve(baseDir, args.site) : null,
-          mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
-          mounts: parseMountList(args.mounts, baseDir),
-          autoMount: resolveAutoMount(args.autoMount, baseDir),
-          verbosity: args.verbosity ?? 'normal',
-          quiet: args.verbosity === 'quiet',
+          ...siteOptions(args),
           log: (msg) => appendLog(logs, msg),
         });
 
@@ -610,23 +543,24 @@ export function createMcpServer(deps = {}) {
       }
 
       case 'run_cms_cli': {
-        if (!Array.isArray(args.args)) {
+        if (!args.args) {
           throw new PlaygroundError('Parameter "args" must be an array of strings.', {
             code: 'invalid_option',
             exitCode: EXIT_CODES.VALIDATION,
             suggestions: ['Pass "args" as an array of CLI argument strings, e.g. ["user:list"].'],
           });
         }
-        const cliArgs = args.args.map(String);
+        const cliArgs = args.args;
         const logs = [];
+        const report = (result) => ({
+          exitCode: result.exitCode,
+          stdout: result.stdout ?? '',
+          stderr: result.stderr ?? '',
+          logs,
+        });
+        const entry = args.id ? requireInstance(args.id) : null;
 
-        let adapter;
-        let site = args.site ? resolve(baseDir, args.site) : null;
-        let version = args.version ?? null;
-        let phpVersion = args.php ?? null;
-
-        if (args.id) {
-          const entry = requireInstance(args.id);
+        if (entry) {
           if (args.cms) {
             const requested = requireAdapter(args.cms);
             if (requested.name !== entry.cms) {
@@ -646,54 +580,31 @@ export function createMcpServer(deps = {}) {
             const summary = `CLI ${entry.cms} ${cliArgs.join(' ')} (exit ${result.exitCode})`;
             appendLog(logs, summary);
             appendLog(entry.logs, summary);
-            return {
-              exitCode: result.exitCode,
-              stdout: result.stdout ?? '',
-              stderr: result.stderr ?? '',
-              logs,
-            };
+            return report(result);
           }
-
-          adapter = requireAdapter(args.cms ?? entry.cms);
-          site = site ?? entry.site;
-          version = version ?? entry.version;
-          phpVersion = phpVersion ?? entry.phpVersion;
-        } else {
-          adapter = requireAdapter(args.cms);
         }
 
-        const result = await runCmsCliImpl({
-          adapter,
-          args: cliArgs,
-          site,
-          version,
-          phpVersion,
-          mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
-          mounts: parseMountList(args.mounts, baseDir),
-          autoMount: resolveAutoMount(args.autoMount, baseDir),
-          blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
-          verbosity: args.verbosity ?? 'normal',
-          quiet: args.verbosity === 'quiet',
-          log: (msg) => appendLog(logs, msg),
-        });
-
-        return {
-          exitCode: result.exitCode,
-          stdout: result.stdout ?? '',
-          stderr: result.stderr ?? '',
-          logs,
-        };
+        // An instance from an injected startPlaygroundImpl may have no runCli. Boot its site again for the command.
+        const options = siteOptions(args);
+        return report(
+          await runCmsCliImpl({
+            adapter: requireAdapter(args.cms ?? entry?.cms),
+            args: cliArgs,
+            ...options,
+            site: options.site ?? entry?.site ?? null,
+            version: options.version ?? entry?.version ?? null,
+            phpVersion: options.phpVersion ?? entry?.phpVersion ?? null,
+            log: (msg) => appendLog(logs, msg),
+          })
+        );
       }
 
       case 'fetch_page': {
-        const reqPath = typeof args.path === 'string' && args.path.length > 0
-          ? (args.path.startsWith('/') ? args.path : `/${args.path}`)
-          : '/';
-        const method = typeof args.method === 'string' ? args.method.toUpperCase() : 'GET';
+        const reqPath = args.path?.startsWith('/') ? args.path : `/${args.path ?? ''}`;
+        const method = args.method?.toUpperCase() ?? 'GET';
 
         let targetUrl;
         let ephemeralInstance = null;
-        const ephemeralLogs = [];
 
         if (args.id) {
           const entry = requireInstance(args.id);
@@ -702,18 +613,12 @@ export function createMcpServer(deps = {}) {
           const adapter = requireAdapter(args.cms);
           ephemeralInstance = await startPlaygroundImpl({
             adapter,
-            version: args.version ?? null,
-            phpVersion: args.php ?? null,
+            ...siteOptions(args),
             port: 0,
             host: '127.0.0.1',
-            site: args.site ? resolve(baseDir, args.site) : null,
-            mountsBeforeInstall: parseMountList(args.mountsBeforeInstall, baseDir),
-            mounts: parseMountList(args.mounts, baseDir),
-            autoMount: resolveAutoMount(args.autoMount, baseDir),
-            blueprintSource: resolveMaybeUrl(args.blueprint, baseDir),
             verbosity: 'normal',
             quiet: false,
-            log: (msg) => appendLog(ephemeralLogs, msg),
+            log: () => {},
           });
           targetUrl = `${ephemeralInstance.url}${reqPath}`;
         } else {
@@ -735,39 +640,24 @@ export function createMcpServer(deps = {}) {
           const truncated = rawBytes.length > MAX_FETCH_BODY_BYTES;
           const bodyText = rawBytes.subarray(0, MAX_FETCH_BODY_BYTES).toString('utf8');
           const phpErrors = extractPhpErrors(bodyText);
-          const format = args.format === 'summary' ? 'summary' : 'full';
-          const includeHeaders =
-            args.includeHeaders !== undefined ? Boolean(args.includeHeaders) : format === 'full';
-          const headers = Object.fromEntries(res.headers.entries());
-
-          if (format === 'summary') {
-            const { title, excerpt } = summarizeHtmlBody(bodyText);
-            return {
-              url: targetUrl,
-              path: reqPath,
-              method,
-              status: res.status,
-              statusText: res.statusText,
-              ...(includeHeaders ? { headers } : {}),
-              bytes: rawBytes.length,
-              title,
-              excerpt,
-              phpErrors,
-            };
-          }
-
-          return {
+          const isSummary = args.format === 'summary';
+          const includeHeaders = args.includeHeaders ?? !isSummary;
+          const response = {
             url: targetUrl,
             path: reqPath,
             method,
             status: res.status,
             statusText: res.statusText,
-            ...(includeHeaders ? { headers } : {}),
+            ...(includeHeaders ? { headers: Object.fromEntries(res.headers.entries()) } : {}),
             bytes: rawBytes.length,
-            truncated,
-            body: bodyText,
-            phpErrors,
           };
+
+          if (isSummary) {
+            const { title, excerpt } = summarizeHtmlBody(bodyText);
+            return { ...response, title, excerpt, phpErrors };
+          }
+
+          return { ...response, truncated, body: bodyText, phpErrors };
         } finally {
           if (ephemeralInstance) {
             await ephemeralInstance.close();
@@ -777,7 +667,7 @@ export function createMcpServer(deps = {}) {
 
       case 'read_php_logs': {
         const entry = requireInstance(args.id);
-        const tail = Number.isInteger(args.tail) && args.tail > 0 ? Math.min(args.tail, MAX_LOG_LINES) : 100;
+        const tail = args.tail ?? 100;
         return {
           id: entry.id,
           totalLines: entry.logs.length,
@@ -855,9 +745,9 @@ export function createMcpServer(deps = {}) {
     if (method === 'tools/call') {
       const toolName = params?.name;
       const toolArgs = params?.arguments ?? {};
-      const known = MCP_TOOLS.some((t) => t.name === toolName);
+      const tool = MCP_TOOLS.find((t) => t.name === toolName);
 
-      if (!known) {
+      if (!tool) {
         return {
           jsonrpc: '2.0',
           id,
@@ -866,7 +756,7 @@ export function createMcpServer(deps = {}) {
       }
 
       try {
-        const result = await callTool(toolName, toolArgs);
+        const result = await callTool(toolName, parseToolArguments(tool, toolArgs));
         return {
           jsonrpc: '2.0',
           id,

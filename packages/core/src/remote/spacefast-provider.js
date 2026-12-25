@@ -7,12 +7,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { EXIT_CODES, PlaygroundError } from '../errors.js';
+import { writeFileAtomic } from '../files.js';
 import {
   STATE_MANIFEST_FILENAME,
   copyStateFiles,
   resolveSafePath,
   sha256File,
-  writeFileAtomic,
 } from './state.js';
 
 const execFileAsync = promisify(nodeExecFile);
@@ -251,15 +251,11 @@ export const spacefastProvider = {
     if (!match) {
       return null;
     }
-    const params = {};
-    for (const [key, value] of url.searchParams.entries()) {
-      params[key] = value;
-    }
     return {
       target: match[1].toLowerCase(),
       prefix: decodeURIComponent(url.pathname),
       branch: url.hash ? decodeURIComponent(url.hash.slice(1)) : undefined,
-      params,
+      params: Object.fromEntries(url.searchParams),
     };
   },
 

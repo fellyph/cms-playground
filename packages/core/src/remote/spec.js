@@ -22,7 +22,7 @@ function invalidRemoteMount(message, suggestions = []) {
   });
 }
 
-function normalizeBranch(rawBranch, defaultBranch = 'main') {
+export function normalizeBranch(rawBranch, defaultBranch = 'main') {
   const candidate = rawBranch !== undefined && rawBranch !== null && rawBranch !== ''
     ? String(rawBranch).trim()
     : String(defaultBranch || 'main').trim();
@@ -63,56 +63,32 @@ function normalizePrefix(rawPrefix) {
   return segments.join('/');
 }
 
-function parseSearchParams(searchParams) {
-  const params = {};
-  for (const [key, value] of searchParams.entries()) {
-    params[key] = value;
-  }
-  return params;
-}
-
 function resolveSchemeProvider(scheme, providers) {
-  const lower = scheme.toLowerCase();
-  if (providers) {
-    for (const provider of providers) {
-      if (provider.name.toLowerCase() === lower) {
-        return provider.name;
-      }
-      if (Array.isArray(provider.schemes) && provider.schemes.some((s) => s.toLowerCase() === lower)) {
-        return provider.name;
-      }
+  for (const provider of providers) {
+    if ([provider.name, ...(provider.schemes ?? [])].some((name) => name.toLowerCase() === scheme)) {
+      return provider.name;
     }
   }
-  return BUILTIN_SCHEME_ALIASES[lower] ?? null;
+  return BUILTIN_SCHEME_ALIASES[scheme] ?? null;
 }
 
 function matchHttpUrl(url, providers) {
-  if (providers) {
-    for (const provider of providers) {
-      if (typeof provider.matchUrl === 'function') {
-        const matched = provider.matchUrl(url);
-        if (matched) {
-          return { provider: provider.name, ...matched };
-        }
-      }
+  for (const provider of providers) {
+    const matched = provider.matchUrl?.(url);
+    if (matched) {
+      return { provider: provider.name, ...matched };
     }
   }
 
-  // Built-in Spacefast HTTPS URL fallback when no explicit provider list is passed.
-  if (url.protocol === 'https:') {
-    const match = SPACEFAST_HOST_RE.exec(url.hostname);
-    if (match) {
-      return {
-        provider: 'spacefast',
-        target: match[1].toLowerCase(),
-        prefix: decodeURIComponent(url.pathname),
-        branch: url.hash ? decodeURIComponent(url.hash.slice(1)) : undefined,
-        params: parseSearchParams(url.searchParams),
-      };
-    }
-  }
-
-  return null;
+  // Spacefast URLs parse even when the provider is not in the list.
+  const spacefastHost = url.protocol === 'https:' ? SPACEFAST_HOST_RE.exec(url.hostname) : null;
+  return spacefastHost && {
+    provider: 'spacefast',
+    target: spacefastHost[1].toLowerCase(),
+    prefix: decodeURIComponent(url.pathname),
+    branch: url.hash ? decodeURIComponent(url.hash.slice(1)) : undefined,
+    params: Object.fromEntries(url.searchParams),
+  };
 }
 
 function parseFileUri(raw, defaultBranch) {
@@ -126,7 +102,7 @@ function parseFileUri(raw, defaultBranch) {
   }
 
   const branch = normalizeBranch(url.hash ? decodeURIComponent(url.hash.slice(1)) : undefined, defaultBranch);
-  const params = parseSearchParams(url.searchParams);
+  const params = Object.fromEntries(url.searchParams);
 
   let target;
   if (url.hostname && url.hostname !== 'localhost') {
@@ -182,7 +158,7 @@ function parseFileUri(raw, defaultBranch) {
  * @returns {{ raw: string, provider: string, target: string, prefix: string, branch: string, params: Record<string, string> }}
  */
 export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = undefined } = {}) {
-  const effectiveProviders = providers ?? listRemoteProviders();
+  const effectiveProviders = Array.from(providers ?? listRemoteProviders());
   if (typeof raw !== 'string' || !raw.trim()) {
     throw invalidRemoteMount('Remote mount specification must be a non-empty URI string.', [
       'Example: spacefast://my-site#main or file:///tmp/cms-remote#main',
@@ -230,15 +206,10 @@ export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = 
 
   const provider = resolveSchemeProvider(scheme, effectiveProviders);
   if (!provider) {
-    const known = new Set(['spacefast', 'sf', 'file']);
-    if (effectiveProviders) {
-      for (const p of effectiveProviders) {
-        known.add(p.name);
-        for (const s of p.schemes ?? []) {
-          known.add(s);
-        }
-      }
-    }
+    const known = new Set([
+      ...Object.keys(BUILTIN_SCHEME_ALIASES),
+      ...effectiveProviders.flatMap((p) => [p.name, ...(p.schemes ?? [])]),
+    ]);
     throw invalidRemoteMount(`Unknown remote provider scheme "${scheme}://".`, [
       `Registered schemes: ${Array.from(known).sort().join(', ')}.`,
     ]);
@@ -267,7 +238,7 @@ export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = 
     ]);
   }
 
-  const params = rawQuery ? parseSearchParams(new URLSearchParams(rawQuery)) : {};
+  const params = Object.fromEntries(new URLSearchParams(rawQuery));
   const prefix = normalizePrefix(rawPrefix);
   const branch = normalizeBranch(rawBranch, defaultBranch);
 

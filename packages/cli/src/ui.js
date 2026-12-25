@@ -44,44 +44,18 @@ export function resolveColorSupport({
 
 export function createPalette(enabled = false) {
   const isEnabled = Boolean(enabled);
-
-  if (!isEnabled) {
-    const plain = (text) => String(text);
-    return Object.freeze({
-      enabled: false,
-      bold: plain,
-      dim: plain,
-      underline: plain,
-      cyan: plain,
-      green: plain,
-      yellow: plain,
-      red: plain,
-      blue: plain,
-      magenta: plain,
-      white: plain,
-      gray: plain,
-      fg256: (_code, text) => String(text),
-      stripAnsi,
-    });
-  }
-
-  const wrap = (open, close) => (text) => `\x1b[${open}m${String(text)}\x1b[${close}m`;
+  const style = (open, close) => (text) => (isEnabled ? `\x1b[${open}m${text}\x1b[${close}m` : String(text));
 
   return Object.freeze({
-    enabled: true,
-    bold: wrap('1', '22'),
-    dim: wrap('2', '22'),
-    underline: wrap('4', '24'),
-    cyan: wrap('36', '39'),
-    green: wrap('32', '39'),
-    yellow: wrap('33', '39'),
-    red: wrap('31', '39'),
-    blue: wrap('34', '39'),
-    magenta: wrap('35', '39'),
-    white: wrap('37', '39'),
-    gray: wrap('90', '39'),
-    fg256: (code, text) => `\x1b[38;5;${code}m${String(text)}\x1b[39m`,
-    stripAnsi,
+    enabled: isEnabled,
+    bold: style('1', '22'),
+    dim: style('2', '22'),
+    underline: style('4', '24'),
+    cyan: style('36', '39'),
+    green: style('32', '39'),
+    yellow: style('33', '39'),
+    red: style('31', '39'),
+    fg256: (code, text) => style(`38;5;${code}`, '39')(text),
   });
 }
 
@@ -730,13 +704,11 @@ export function createUi({
     verbosity,
     formatDuration,
     formatBytes,
-    renderCmsLogo: (adapterOrName) => renderCmsLogo(adapterOrName, { color }),
     renderStartBanner: (opts) => renderStartBanner({ ...opts, color }),
     renderCmsHeader: (opts) => renderCmsHeader({ ...opts, color }),
     renderList: (adapters) => renderList(adapters, { color }),
     renderCacheList: (summary, opts = {}) => renderCacheList(summary, { ...opts, color }),
     renderCacheClear: (result, opts = {}) => renderCacheClear(result, { ...opts, color }),
-    renderRequestLog: (message) => renderRequestLog(message, palette),
     formatError: (classified) => formatError(classified, { color }),
     createProgressReporter: (overrides = {}) =>
       createProgressReporter({

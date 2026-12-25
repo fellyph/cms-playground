@@ -1,5 +1,6 @@
 // Opt-in multi-worker PHP-WASM request pool using node:worker_threads.
-// Keeps Slot 0 in-process (zero IPC for c=1) and distributes concurrent requests across worker threads.
+// Two or more workers run HTTP exclusively on worker threads, so synchronous PHP-WASM execution never blocks the
+// main event loop. A single worker needs no thread and calls the handler of the primary PHP instance.
 
 import { cpus } from 'node:os';
 import { Worker } from 'node:worker_threads';
@@ -92,40 +93,15 @@ function resolveFileNotFoundAction(adapter, reqUrl, baseUrl) {
   }
 }
 
-/**
- * Creates a request pool backed by `count` worker threads (keeping the main event loop non-blocking).
- */
-export async function createWorkerPool({ count, primaryHandler, adapter, url, workerConfig, debugLog = () => {} }) {
-  const workers = [];
-
-  if (count > 1) {
-    debugLog(`Spawning ${count} PHP-WASM worker threads...`);
-    try {
-      const spawned = await Promise.all(
-        Array.from({ length: count }, () => spawnPhpWorker(workerConfig))
-      );
-      workers.push(...spawned);
-    } catch (error) {
-      await Promise.all(workers.map((w) => w.terminate().catch(() => {})));
-      throw error;
-    }
-  }
-
-  let closing = null;
-  let primaryRunning = false;
-  let nextReqId = 1;
-  const waitQueue = [];
-
-  const primarySlot = {
-    id: 0,
+function createPrimarySlot(primaryHandler) {
+  return {
     busy: false,
-    kind: 'primary',
     async execute(req) {
       const phpResponse = await primaryHandler.request({
         url: req.url,
         method: req.method,
         headers: req.headers,
-        body: req.body && req.body.length ? new Uint8Array(req.body) : undefined,
+        body: req.body?.length ? new Uint8Array(req.body) : undefined,
       });
       return {
         status: phpResponse.httpStatusCode,
@@ -135,8 +111,25 @@ export async function createWorkerPool({ count, primaryHandler, adapter, url, wo
       };
     },
   };
+}
 
-  const workerSlots = workers.map((worker, idx) => {
+/**
+ * Creates a request pool. With a `count` above one, the pool starts that many worker threads.
+ * Otherwise it sends each request to `primaryHandler`, one at a time.
+ */
+export async function createWorkerPool({ count, primaryHandler, adapter, url, workerConfig, debugLog = () => {} }) {
+  let workers = [];
+  if (count > 1) {
+    debugLog(`Spawning ${count} PHP-WASM worker threads...`);
+    workers = await Promise.all(Array.from({ length: count }, () => spawnPhpWorker(workerConfig)));
+  }
+
+  let closing = null;
+  let primaryRunning = false;
+  let nextReqId = 1;
+  const waitQueue = [];
+
+  const workerSlots = workers.map((worker) => {
     const pending = new Map();
 
     worker.on('message', (msg) => {
@@ -172,10 +165,7 @@ export async function createWorkerPool({ count, primaryHandler, adapter, url, wo
     });
 
     return {
-      id: idx + 1,
       busy: false,
-      kind: 'worker',
-      worker,
       execute(req) {
         const id = nextReqId++;
         const fileNotFoundAction = resolveFileNotFoundAction(adapter, req.url, url);
@@ -201,9 +191,7 @@ export async function createWorkerPool({ count, primaryHandler, adapter, url, wo
     };
   });
 
-  // When worker threads are active, dispatch HTTP exclusively on worker threads so
-  // synchronous PHP-WASM execution never blocks the main Node HTTP event loop.
-  const slots = workerSlots.length > 0 ? workerSlots : [primarySlot];
+  const slots = workerSlots.length > 0 ? workerSlots : [createPrimarySlot(primaryHandler)];
 
   // Primary tasks form a barrier in the same FIFO as HTTP requests. Earlier
   // requests finish in parallel, and later requests wait until the task settles.

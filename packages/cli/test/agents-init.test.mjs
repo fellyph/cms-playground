@@ -10,7 +10,7 @@ import {
   initAgentsFile,
   mergeAgentsContent,
 } from '../src/agents-init.js';
-import { parseCliArgs } from '../src/cli.js';
+import { parseCliArgs, run } from '../src/cli.js';
 
 const tempDirs = [];
 
@@ -154,5 +154,22 @@ describe('@cms-playground/cli agents init', () => {
       () => initAgentsFile({ projectDir: dir, log: () => {} }),
       (err) => err.exitCode === EXIT_CODES.VALIDATION && /symbolic link/i.test(err.message)
     );
+  });
+
+  it('dispatches `agents init --cwd --json` through run() and emits a JSON receipt', async () => {
+    const dir = makeTempDir();
+    const lines = [];
+    const origLog = console.log;
+    console.log = (...args) => lines.push(args.join(' '));
+
+    try {
+      const code = await run(['agents', 'init', `--cwd=${dir}`, '--json']);
+      assert.equal(code, 0);
+      const payload = JSON.parse(lines.join('\n').trim());
+      assert.equal(payload.data.action, 'create');
+      assert.equal(existsSync(join(dir, 'AGENTS.md')), true);
+    } finally {
+      console.log = origLog;
+    }
   });
 });

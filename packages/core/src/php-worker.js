@@ -68,7 +68,6 @@ parentPort.on('message', async (msg) => {
       php?.exit();
     } catch {}
     process.exit(0);
-    return;
   }
 
   if (msg.type !== 'request') {

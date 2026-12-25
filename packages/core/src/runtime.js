@@ -127,6 +127,30 @@ export async function runPhpCode(php, code) {
 }
 
 /**
+ * Runs a PHP snippet with `data` available as `$data`, so values never have to be escaped into PHP source.
+ * Each call has its own input file, which is deleted even when PHP fails, because the data can hold passwords.
+ */
+export async function runPhpWithData(php, data, code) {
+  const tmpPath = `/tmp/data-${process.pid}-${randomBytes(6).toString('hex')}.json`;
+  php.writeFile(tmpPath, JSON.stringify(data));
+
+  try {
+    return await runPhpCode(
+      php,
+      `
+      $data = json_decode(file_get_contents(${phpSingleQuote(tmpPath)}), true);
+      unlink(${phpSingleQuote(tmpPath)});
+      ${code}
+      `
+    );
+  } finally {
+    if (php.fileExists(tmpPath)) {
+      php.unlink(tmpPath);
+    }
+  }
+}
+
+/**
  * Safely encodes a JS string as a PHP single-quoted string literal so `$`
  * characters cannot trigger PHP double-quoted variable interpolation.
  */
@@ -369,4 +393,48 @@ export function toCookieHeader(setCookies = []) {
     .map((line) => String(line).split(';', 1)[0].trim())
     .filter(Boolean)
     .join('; ');
+}
+
+/**
+ * `getFileNotFoundAction` for CMSs that route every URL without a matching file through index.php.
+ */
+export function routeToIndexPhp(relativePath) {
+  return relativePath.endsWith('.php')
+    ? { type: '404' }
+    : { type: 'internal-redirect', uri: '/index.php' };
+}
+
+/**
+ * Loads a CMS login form and submits it in the same session.
+ *
+ * @param {object} options
+ * @param {(request: object) => Promise<object>} options.dispatch Sends one request to the running site
+ * @param {string} options.url Site URL, which provides the Host header
+ * @param {string} options.path Path that serves the form and receives it
+ * @param {(html: string) => Record<string, string>} options.buildFields Form fields, given the login page HTML
+ * @param {string} options.fallbackLocation Where to go when the CMS answers without a redirect
+ * @returns {Promise<{ status: number, location: string, cookies: string[] }>}
+ */
+export async function submitLoginForm({ dispatch, url, path, buildFields, fallbackLocation }) {
+  const host = new URL(url).host;
+  const form = await dispatch({ url: path, method: 'GET', headers: { host } });
+  const formCookies = extractSetCookies(form.headers);
+  const fields = new URLSearchParams(buildFields(Buffer.from(form.body ?? []).toString('utf8')));
+
+  const result = await dispatch({
+    url: path,
+    method: 'POST',
+    headers: {
+      host,
+      'content-type': 'application/x-www-form-urlencoded',
+      ...(formCookies.length ? { cookie: toCookieHeader(formCookies) } : {}),
+    },
+    body: Buffer.from(fields.toString(), 'utf8'),
+  });
+
+  return {
+    status: 302,
+    location: [result.headers?.location].flat()[0] ?? fallbackLocation,
+    cookies: [...formCookies, ...extractSetCookies(result.headers)],
+  };
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { PlaygroundError, resolveWorkerCount, startPlayground } from '@cms-playground/core';
+import { PlaygroundError, createWorkerPool, resolveWorkerCount, startPlayground } from '@cms-playground/core';
 
 describe('resolveWorkerCount', () => {
   it('defaults to 1 when omitted or empty', () => {
@@ -21,6 +21,41 @@ describe('resolveWorkerCount', () => {
     for (const bad of ['0', 0, -2, '33', 'invalid', '1.5']) {
       assert.throws(() => resolveWorkerCount(bad), PlaygroundError);
     }
+  });
+});
+
+describe('single-worker createWorkerPool', () => {
+  it('sends requests to the primary handler one at a time and without starting a thread', async () => {
+    const received = [];
+    let active = 0;
+    const pool = await createWorkerPool({
+      count: 1,
+      primaryHandler: {
+        async request({ url, body }) {
+          active++;
+          assert.equal(active, 1);
+          await new Promise((resolve) => setImmediate(resolve));
+          active--;
+          received.push([url, body && Buffer.from(body).toString()]);
+          return { httpStatusCode: 201, headers: { 'x-from': ['primary'] }, bytes: Buffer.from(url) };
+        },
+      },
+    });
+    const responses = await Promise.all([
+      pool.dispatchPhp({ url: '/a', method: 'POST', headers: {}, body: Buffer.from('a=1') }),
+      pool.dispatchPhp({ url: '/b', method: 'GET', headers: {} }),
+    ]);
+    await pool.close();
+
+    assert.equal(pool.size, 1);
+    assert.deepEqual(received, [['/a', 'a=1'], ['/b', undefined]]);
+    assert.deepEqual(responses[0], {
+      status: 201,
+      headers: { 'x-from': ['primary'] },
+      body: Buffer.from('/a'),
+      isStatic: false,
+    });
+    await assert.rejects(() => pool.dispatchPhp({ url: '/c' }), /closed/);
   });
 });
 

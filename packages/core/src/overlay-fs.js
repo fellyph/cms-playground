@@ -21,7 +21,6 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
-  rmSync,
   rmdirSync,
   statfsSync,
   symlinkSync,
@@ -32,6 +31,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
+import { removeDirForce } from './files.js';
 
 const MAX_CACHED_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_CACHE_BYTES = 64 * 1024 * 1024;
@@ -50,44 +50,6 @@ function ancestorsOf(relPath) {
     out.push(parts.slice(0, i).join('/'));
   }
   return out;
-}
-
-/**
- * Ensures every entry under `dir` is user-writable before recursive deletion
- * (needed for CMSs like Drupal that chmod sites/default to 0555).
- */
-export function removeDirForce(dir) {
-  if (!dir || !existsSync(dir)) {
-    return;
-  }
-  try {
-    rmSync(dir, { recursive: true, force: true });
-    return;
-  } catch {
-    // Fall through to chmod + retry on EACCES/EPERM.
-  }
-
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    try {
-      const stat = lstatSync(current);
-      if (stat.isSymbolicLink()) {
-        continue;
-      }
-      if (stat.isDirectory()) {
-        chmodSync(current, (stat.mode & 0o777) | 0o700);
-        for (const name of readdirSync(current)) {
-          stack.push(join(current, name));
-        }
-      } else {
-        chmodSync(current, (stat.mode & 0o777) | 0o600);
-      }
-    } catch {
-      // Best-effort permission fix before rmSync.
-    }
-  }
-  rmSync(dir, { recursive: true, force: true });
 }
 
 function makeSyntheticStat({ mode, size, mtimeMs, isDir }) {

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  PREPARED_META_FILE,
   buildSnapshot,
   runBlueprintHeadless,
   runCmsCli,
@@ -478,6 +479,116 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
       assert.equal(methodRes.status, 405);
     } finally {
       await instance.close();
+    }
+  });
+
+  it('drains in-flight PHP requests cleanly on close() without aborting WASM', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-drain-'));
+    try {
+      writeFileSync(
+        join(workDir, 'slow.php'),
+        '<?php usleep(150000); file_put_contents(__DIR__ . "/finished.txt", "done"); echo "done";'
+      );
+
+      const adapter = createBaseAdapter({
+        name: 'test-slow-close',
+        async configure() {
+          return { username: 'admin', password: 'secret' };
+        },
+      });
+
+      const instance = await startPlayground({
+        adapter,
+        site: workDir,
+        port: 0,
+        quiet: true,
+      });
+
+      const pendingFetch = fetch(`${instance.url}/slow.php`).catch(() => null);
+      await new Promise((r) => setTimeout(r, 30));
+      await assert.doesNotReject(() => instance.close());
+      await pendingFetch;
+
+      assert.equal(readFileSync(join(workDir, 'finished.txt'), 'utf8'), 'done');
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes the cached credentials to reconfigurePrepared and returns the ones it answers', async () => {
+    const cacheRoot = mkdtempSync(join(tmpdir(), 'cms-pg-prepared-creds-'));
+    const prevCacheDir = process.env.CMS_PLAYGROUND_CACHE_DIR;
+    process.env.CMS_PLAYGROUND_CACHE_DIR = cacheRoot;
+    const received = [];
+    let builds = 0;
+    let answer;
+    const adapter = createBaseAdapter({
+      name: 'test-prepared-creds',
+      resolvePreparedHint: () => ({ version: '1.0', fingerprint: 'v1' }),
+      configure({ php, documentRoot }) {
+        builds++;
+        php.writeFile(`${documentRoot}/index.php`, '<?php echo "hello";');
+        return { username: 'editor', password: 'cached' };
+      },
+      reconfigurePrepared({ password, preparedCredentials, preparedUrl }) {
+        received.push({ password, preparedCredentials, preparedUrl });
+        return answer;
+      },
+    });
+    const boot = async (reply) => {
+      answer = reply;
+      const instance = await startPlayground({ adapter, listen: false, quiet: true });
+      await instance.close();
+      return [instance.username, instance.password];
+    };
+    try {
+      const rotated = { username: 'rotated', password: 'updated' };
+      assert.deepEqual(await boot(rotated), ['rotated', 'updated']);
+      assert.deepEqual(await boot(rotated), ['rotated', 'updated']);
+      assert.deepEqual(await boot(undefined), ['editor', 'cached']);
+      assert.deepEqual(await boot({ password: 'updated' }), ['editor', 'updated']);
+      const cached = {
+        password: 'cached',
+        preparedCredentials: { username: 'editor', password: 'cached' },
+        preparedUrl: 'http://127.0.0.1:8790',
+      };
+      assert.deepEqual(received, [cached, cached, cached, cached]);
+
+      // Metadata without credentials: the adapter gets a new password to set.
+      const [metaFile] = readdirSync(cacheRoot, { recursive: true }).filter((file) => file.endsWith(PREPARED_META_FILE));
+      const { credentials, preparedUrl, ...meta } = JSON.parse(readFileSync(join(cacheRoot, metaFile), 'utf8'));
+      writeFileSync(join(cacheRoot, metaFile), JSON.stringify(meta));
+      const [username, password] = await boot(undefined);
+      assert.deepEqual(received.at(-1), { password, preparedCredentials: null, preparedUrl });
+      assert.equal(username, 'admin');
+      assert.match(password, /^[a-zA-Z0-9]{12}$/);
+      assert.equal(builds, 1);
+    } finally {
+      if (prevCacheDir === undefined) {
+        delete process.env.CMS_PLAYGROUND_CACHE_DIR;
+      } else {
+        process.env.CMS_PLAYGROUND_CACHE_DIR = prevCacheDir;
+      }
+      rmSync(cacheRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('answers /__login with 400 when the site has no known password', async () => {
+    for (const password of ['', '(unchanged)']) {
+      const instance = await startPlayground({
+        adapter: createBaseAdapter({
+          configure: () => ({ username: 'admin', password }),
+          autoLogin: () => assert.fail('autoLogin must not run without a password'),
+        }),
+        autoLogin: true,
+        port: 0,
+        quiet: true,
+      });
+      try {
+        assert.equal((await fetch(`${instance.url}/__login`)).status, 400);
+      } finally {
+        await instance.close();
+      }
     }
   });
 });

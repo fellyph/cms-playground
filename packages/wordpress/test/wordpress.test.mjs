@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
-import { bootPhp, packZip } from '@cms-playground/core';
+import { bootPhp, packZip, runPhpCode } from '@cms-playground/core';
 import { detectWordPressAutoMount, validateWpVersion, wordpressAdapter, wpDownloadUrl } from '../src/index.js';
 
 describe('@cms-playground/wordpress', () => {
@@ -221,4 +222,50 @@ describe('@cms-playground/wordpress', () => {
       php.exit();
     }
   });
+
+  for (const dbFile of ['.ht.sqlite', '.ht.561cc6eb/.ht.sqlite']) {
+    it(`sets the given password in ${dbFile} only when the prepared site has no stored credentials`, async () => {
+      const php = await bootPhp();
+      const documentRoot = '/var/www/html';
+      const dbPath = `${documentRoot}/wp-content/database/${dbFile}`;
+      const url = 'http://127.0.0.1:8790';
+      const reconfigure = (preparedCredentials) =>
+        wordpressAdapter.reconfigurePrepared({
+          php, documentRoot, url, preparedUrl: url, password: 'new-secret', preparedCredentials,
+        });
+      const readSite = async () => {
+        const { text } = await runPhpCode(
+          php,
+          `
+          $db = new PDO('sqlite:${dbPath}');
+          echo $db->query('SELECT user_pass FROM wp_users')->fetchColumn(), ' ';
+          echo $db->query('SELECT option_value FROM wp_options')->fetchColumn();
+          `
+        );
+        return text.split(' ');
+      };
+      try {
+        php.mkdir(dirname(dbPath));
+        await runPhpCode(
+          php,
+          `
+          $db = new PDO('sqlite:${dbPath}');
+          $db->exec("CREATE TABLE wp_options (option_name TEXT, option_value TEXT)");
+          $db->exec("INSERT INTO wp_options VALUES ('siteurl', 'http://old')");
+          $db->exec("CREATE TABLE wp_users (user_login TEXT, user_pass TEXT)");
+          $db->exec("INSERT INTO wp_users VALUES ('admin', 'old')");
+          `
+        );
+
+        const stored = { username: 'editor', password: 'stored' };
+        assert.deepEqual(await reconfigure(stored), stored);
+        assert.deepEqual(await readSite(), ['old', 'http://old']);
+
+        assert.deepEqual(await reconfigure(null), { username: 'admin', password: 'new-secret' });
+        assert.deepEqual(await readSite(), [createHash('md5').update('new-secret').digest('hex'), url]);
+      } finally {
+        php.exit();
+      }
+    });
+  }
 });
