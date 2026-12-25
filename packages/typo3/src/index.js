@@ -90,6 +90,10 @@ function databaseStatePaths(path) {
   return [...paths.filter((path) => path !== 'var/sqlite'), database, database + '-wal'];
 }
 
+function hasSettings(php, documentRoot) {
+  return settingsFiles.some((file) => php.fileExists(`${documentRoot}/${file}`));
+}
+
 function typo3SettingsSnippet(rootExpr) {
   return `
     $root = ${rootExpr};
@@ -429,12 +433,35 @@ export const typo3Adapter = {
     };
   },
 
-  async reconfigurePrepared({ php, documentRoot, url }) {
-    const host = new URL(url).hostname;
-    // Setup already trusts the loopback names.
-    if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
-      await runPhpCode(php, typo3SettingsSnippet(phpSingleQuote(documentRoot)) + typo3TrustHostSnippet(host));
+  async reconfigurePrepared({ php, documentRoot, url, password, preparedCredentials }) {
+    const effectivePassword = preparedCredentials?.password ?? ensureTypo3Password(password);
+
+    if (hasSettings(php, documentRoot)) {
+      const host = new URL(url).hostname;
+      // Setup already trusts the loopback names.
+      if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
+        await runPhpCode(php, typo3SettingsSnippet(phpSingleQuote(documentRoot)) + typo3TrustHostSnippet(host));
+      }
+
+      if (!preparedCredentials?.password) {
+        await runPhpWithData(
+          php,
+          { password: effectivePassword },
+          `
+          ${typo3DbSnippet(phpSingleQuote(documentRoot))}
+          // TYPO3 hashes the password with SHA-384 before bcrypt, and rejects a bcrypt cost below 10.
+          $digest = base64_encode(hash('sha384', $data['password'], true));
+          $stmt = $db->prepare("UPDATE be_users SET password = ? WHERE username = 'admin' AND deleted = 0");
+          $stmt->execute([password_hash($digest, PASSWORD_BCRYPT, ['cost' => 10])]);
+          `
+        );
+      }
     }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin',
+      password: effectivePassword,
+    };
   },
 
   async resolveBundle({ version, cacheDir, log }) {
@@ -466,9 +493,7 @@ export const typo3Adapter = {
 
     const effectivePassword = site ? '(unchanged)' : ensureTypo3Password(password);
 
-    const settingsExists = settingsFiles.some((file) => php.fileExists(`${documentRoot}/${file}`));
-
-    if (!site && !settingsExists) {
+    if (!site && !hasSettings(php, documentRoot)) {
       log?.('Running TYPO3 SQLite setup...');
       await runPhpWithData(
         php,

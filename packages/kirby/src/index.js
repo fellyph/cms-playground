@@ -158,8 +158,26 @@ export const kirbyAdapter = {
     };
   },
 
-  async reconfigurePrepared({ php, documentRoot, url, preparedUrl }) {
+  async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
     await updateSiteUrl(php, documentRoot, url, preparedUrl);
+
+    if (!preparedCredentials?.password) {
+      await runPhpWithData(
+        php,
+        { password },
+        `
+        $hash = password_hash($data['password'], PASSWORD_BCRYPT, ['cost' => 4]);
+        foreach (glob(${phpSingleQuote(`${documentRoot}/site/accounts/*/.htpasswd`)}) ?: [] as $htpasswd) {
+            file_put_contents($htpasswd, $hash);
+        }
+        `
+      );
+    }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin@example.com',
+      password: preparedCredentials?.password ?? password,
+    };
   },
 
   async resolveBundle({ version, cacheDir, log }) {

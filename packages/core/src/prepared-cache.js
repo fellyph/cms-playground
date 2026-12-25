@@ -68,9 +68,7 @@ export function findPreparedSite({ cacheDir, cms, version, phpVersion, fingerpri
       meta.cms === cms &&
       meta.version === version &&
       meta.phpVersion === String(phpVersion) &&
-      meta.fingerprint === fingerprint &&
-      meta.credentials?.username &&
-      meta.credentials.password
+      meta.fingerprint === fingerprint
     ) {
       return { preparedDir, meta };
     }

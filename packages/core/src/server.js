@@ -453,9 +453,22 @@ async function bootSite({
       });
       await php.mount(DOCUMENT_ROOT, rootMountHandler);
       php.chdir(DOCUMENT_ROOT);
-      const { preparedUrl, credentials } = prepared.meta;
-      await adapter.reconfigurePrepared({ php, documentRoot: DOCUMENT_ROOT, url, preparedUrl, bundle, log: statusLog });
-      return credentials;
+      const preparedCredentials = prepared.meta.credentials ?? null;
+      const preparedPassword = preparedCredentials?.password ?? password;
+      const updated = await adapter.reconfigurePrepared({
+        php,
+        documentRoot: DOCUMENT_ROOT,
+        url,
+        preparedUrl: prepared.meta.preparedUrl ?? DEFAULT_URL,
+        password: preparedPassword,
+        preparedCredentials,
+        bundle,
+        log: statusLog,
+      });
+      return {
+        username: updated?.username ?? preparedCredentials?.username,
+        password: updated?.password ?? preparedPassword,
+      };
     };
 
     if (preparedHit) {
@@ -1023,7 +1036,7 @@ export async function startPlayground({
         return sendMethodNotAllowed(response, 'GET, HEAD');
       }
 
-      if (password === '(unchanged)') {
+      if (!password || password === '(unchanged)') {
         return sendText(
           response,
           400,

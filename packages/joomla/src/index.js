@@ -134,6 +134,18 @@ async function setConfigValues(php, documentRoot, values) {
   );
 }
 
+async function setAdminPassword(php, documentRoot, password) {
+  await runPhpWithData(
+    php,
+    { password },
+    `
+    ${joomlaDbSnippet(documentRoot)}
+    $stmt = $db->prepare('UPDATE "' . $dbprefix . 'users" SET password = ? WHERE username = \\'admin\\'');
+    $stmt->execute([password_hash($data['password'], PASSWORD_DEFAULT)]);
+    `
+  );
+}
+
 function siteUrlConfig(documentRoot, url) {
   return {
     live_site: url,
@@ -452,16 +464,24 @@ export const joomlaAdapter = {
     };
   },
 
-  reconfigurePrepared({ php, documentRoot, url, preparedUrl }) {
-    if (url === preparedUrl) {
-      return;
+  async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
+    if (url !== preparedUrl) {
+      const configPath = `${documentRoot}/configuration.php`;
+      let config = php.readFileAsText(configPath);
+      for (const [key, value] of Object.entries(siteUrlConfig(documentRoot, url))) {
+        config = config.replace(new RegExp(`public \\$${key} = [^;]*;`), () => `public $${key} = ${phpSingleQuote(value)};`);
+      }
+      php.writeFile(configPath, config);
     }
-    const configPath = `${documentRoot}/configuration.php`;
-    let config = php.readFileAsText(configPath);
-    for (const [key, value] of Object.entries(siteUrlConfig(documentRoot, url))) {
-      config = config.replace(new RegExp(`public \\$${key} = [^;]*;`), () => `public $${key} = ${phpSingleQuote(value)};`);
+
+    if (!preparedCredentials?.password && php.fileExists(`${documentRoot}/data/joomla.sqlite`)) {
+      await setAdminPassword(php, documentRoot, password);
     }
-    php.writeFile(configPath, config);
+
+    return {
+      username: preparedCredentials?.username ?? 'admin',
+      password: preparedCredentials?.password ?? password,
+    };
   },
 
   async resolveBundle({ version, cacheDir, log }) {
@@ -484,15 +504,7 @@ export const joomlaAdapter = {
     await setConfigValues(php, documentRoot, siteUrlConfig(documentRoot, url));
 
     if (!site && php.fileExists(`${documentRoot}/data/joomla.sqlite`)) {
-      await runPhpWithData(
-        php,
-        { password },
-        `
-        ${joomlaDbSnippet(documentRoot)}
-        $stmt = $db->prepare('UPDATE "' . $dbprefix . 'users" SET password = ? WHERE username = \\'admin\\'');
-        $stmt->execute([password_hash($data['password'], PASSWORD_DEFAULT)]);
-        `
-      );
+      await setAdminPassword(php, documentRoot, password);
     }
 
     return { username: 'admin', password: site ? '(unchanged)' : password };

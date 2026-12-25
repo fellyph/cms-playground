@@ -265,8 +265,26 @@ export const drupalAdapter = {
     };
   },
 
-  // Drupal takes its URL from each request, so a prepared site needs no changes.
-  reconfigurePrepared() {},
+  // Drupal takes its URL from each request, so only a missing password needs a change.
+  async reconfigurePrepared({ php, documentRoot, password, preparedCredentials }) {
+    const dbPath = `${documentRoot}/sites/default/files/.ht.sqlite`;
+    if (!preparedCredentials?.password && php.fileExists(dbPath)) {
+      await runPhpWithData(
+        php,
+        { dbPath, password },
+        `
+        $db = new PDO('sqlite:' . $data['dbPath']);
+        $stmt = $db->prepare('UPDATE users_field_data SET pass = ? WHERE uid = 1');
+        $stmt->execute([password_hash($data['password'], PASSWORD_BCRYPT, ['cost' => 4])]);
+        `
+      );
+    }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin',
+      password: preparedCredentials?.password ?? password,
+    };
+  },
 
   async resolveBundle({ version, cacheDir, log }) {
     const resolvedVersion = validateDrupalVersion(version);

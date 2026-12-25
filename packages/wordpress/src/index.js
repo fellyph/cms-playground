@@ -188,8 +188,31 @@ export const wordpressAdapter = {
     };
   },
 
-  reconfigurePrepared({ php, documentRoot, url, preparedUrl }) {
+  async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
     updateSiteUrl(php, documentRoot, url, preparedUrl);
+
+    if (!preparedCredentials?.password) {
+      // Newer versions of the SQLite plugin keep the database in a directory with a random name.
+      await runPhpWithData(
+        php,
+        { dir: `${documentRoot}/wp-content/database`, url, password },
+        `
+        $files = array_merge(glob($data['dir'] . '/.ht.sqlite') ?: [], glob($data['dir'] . '/.ht.*/.ht.sqlite') ?: []);
+        foreach ($files as $file) {
+            $db = new PDO('sqlite:' . $file);
+            $stmt = $db->prepare("UPDATE wp_options SET option_value = ? WHERE option_name IN ('siteurl', 'home')");
+            $stmt->execute([$data['url']]);
+            $stmt = $db->prepare("UPDATE wp_users SET user_pass = ? WHERE user_login = 'admin'");
+            $stmt->execute([md5($data['password'])]);
+        }
+        `
+      );
+    }
+
+    return {
+      username: preparedCredentials?.username ?? 'admin',
+      password: preparedCredentials?.password ?? password,
+    };
   },
 
   async resolveBundle({ version, cacheDir, log }) {
