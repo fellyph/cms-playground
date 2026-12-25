@@ -239,6 +239,39 @@ describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacef
     assert.equal(existsSync(join(site, 'data/addition')), false);
   });
 
+  it('rejects a malformed /__sync body without changing the remote', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-sync-body-'));
+    const store = join(root, 'store');
+    const instance = await startPlayground({
+      adapter: createSqliteTestAdapter(),
+      remoteMount: pathToFileURL(store).href,
+      quiet: true,
+      port: 0,
+    });
+    t.after(async () => {
+      await instance.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const sync = async (body) => {
+      const response = await fetch(instance.syncUrl, { method: 'POST', body });
+      return { status: response.status, ...(await response.json()) };
+    };
+
+    for (const body of ['{', 'null', '[]', '"push"', '{"force":"false"}', '{"dryRun":"false"}', '{"dryRun":1}']) {
+      const rejected = await sync(body);
+      assert.equal(rejected.status, 400, body);
+      assert.equal(rejected.ok, false);
+      assert.equal(rejected.code, 'invalid_sync_request');
+    }
+    assert.equal((await sync('{"direction":"sideways"}')).code, 'invalid_sync_direction');
+    assert.equal(existsSync(store), false);
+
+    assert.equal((await sync('{"dryRun":true,"force":null}')).dryRun, true);
+    assert.equal(existsSync(store), false);
+    const pushed = await fetch(instance.syncUrl, { method: 'POST' });
+    assert.equal((await pushed.json()).status, 'pushed');
+  });
+
   it('syncs SQLite state across live PHP-WASM instances via /__sync and syncOnExit', async () => {
     const workRoot = mkdtempSync(join(tmpdir(), 'cms-pg-remote-e2e-'));
     const bucketDir = join(workRoot, 'remote-bucket');

@@ -46,6 +46,7 @@ const SYNC_ERROR_STATUS = {
   remote_sync_busy: 409,
   remote_conflict: 409,
   invalid_sync_direction: 400,
+  invalid_sync_request: 400,
 };
 const SITE_MARKER_FILE = '.cms-playground-site.json';
 const RECOGNIZED_SITE_MARKERS = [
@@ -769,6 +770,34 @@ function sendMethodNotAllowed(response, allow) {
   response.end('Method Not Allowed');
 }
 
+function parseSyncRequest(rawBody) {
+  const invalidRequest = (message) =>
+    new PlaygroundError(message, { code: 'invalid_sync_request', exitCode: EXIT_CODES.VALIDATION });
+
+  let body;
+  try {
+    body = JSON.parse(rawBody || '{}');
+  } catch {
+    throw invalidRequest('Invalid JSON request body');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalidRequest('The request body must be a JSON object');
+  }
+
+  const options = {
+    direction: body.direction ?? 'push',
+    force: body.force ?? false,
+    dryRun: body.dryRun ?? false,
+    message: body.message ?? null,
+  };
+  for (const name of ['force', 'dryRun']) {
+    if (typeof options[name] !== 'boolean') {
+      throw invalidRequest(`"${name}" must be true or false`);
+    }
+  }
+  return options;
+}
+
 /**
  * Creates a unified in-process request dispatcher shared by the HTTP server and static exporter.
  */
@@ -1041,23 +1070,9 @@ export async function startPlayground({
       }
 
       const rawBody = (await readRequestBody(request)).toString('utf8').trim();
-      let syncReq = {};
-      if (rawBody) {
-        try {
-          syncReq = JSON.parse(rawBody);
-        } catch {
-          return sendJson(response, 400, { ok: false, error: 'Invalid JSON request body' });
-        }
-      }
-
       let result;
       try {
-        result = await triggerSync({
-          direction: syncReq.direction ?? 'push',
-          force: Boolean(syncReq.force),
-          dryRun: Boolean(syncReq.dryRun),
-          message: syncReq.message ?? null,
-        });
+        result = await triggerSync(parseSyncRequest(rawBody));
       } catch (syncError) {
         const status = SYNC_ERROR_STATUS[syncError?.code];
         if (!status) {
