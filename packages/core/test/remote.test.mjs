@@ -72,6 +72,33 @@ describe('@cms-playground/core remote mount spec', () => {
     assert.equal(fileLoc.branch, 'dev');
   });
 
+  it('parses the built-in schemes and overrides a file branch when no provider is registered', () => {
+    const root = makeTmpDir();
+    const spacefast = getRemoteProvider('spacefast');
+    unregisterRemoteProvider('spacefast');
+    try {
+      for (const providers of [undefined, null, []]) {
+        for (const uri of ['spacefast://my-blog/state?team=acme#dev', 'sf://my-blog/state?team=acme#dev',
+          'https://my-blog.spacefast.app/state?team=acme#dev']) {
+          const { raw, ...location } = parseRemoteMountSpec(uri, { providers });
+          assert.equal(raw, uri);
+          assert.deepEqual(location, {
+            provider: 'spacefast', target: 'my-blog', prefix: 'state', branch: 'dev', params: { team: 'acme' },
+          });
+        }
+      }
+
+      const open = (branch) =>
+        createRemoteSyncSession({ siteDir: root, remoteMount: `${pathToFileURL(root).href}#main`, branch });
+      assert.equal(open('dev').location.branch, 'dev');
+      assert.equal(open('feat%2Fv2').location.branch, 'feat/v2');
+      assert.throws(() => open('../evil'), { code: 'invalid_remote_mount', message: 'Invalid remote branch name.' });
+    } finally {
+      registerRemoteProvider(spacefast);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('formats only the public target, prefix and branch', () => {
     const loc = parseRemoteMountSpec(
       'sf://my-blog/state?team=acme&token=super-secret&claim_token=abc&access=private#main'
@@ -791,7 +818,7 @@ describe('@cms-playground/core spacefast static publisher', () => {
         space: 'my-static-site',
         team: 'acme',
         access: 'public',
-        branch: 'main',
+        gitBranch: 'main',
         message: 'deploy static',
         dryRun: true,
         execFile: mockExecFile,
@@ -817,7 +844,7 @@ describe('@cms-playground/core spacefast static publisher', () => {
     assert.ok(capturedArgs.includes('--dry-run'));
 
     assert.deepEqual(stagedFilesAtCall, { index: true, css: true, manifest: true });
-    // Temp staging directory should be cleaned up
+    // Temp staging directory should be cleaned up when keepOutput is not set
     assert.equal(existsSync(capturedArgs[1]), false);
 
     assert.equal(result.target, 'spacefast');
@@ -828,5 +855,39 @@ describe('@cms-playground/core spacefast static publisher', () => {
     assert.equal(result.versionUrl, 'https://ver-web-9.my-static-site.spacefast.app');
     assert.equal(result.dryRun, true);
     assert.equal(result.filesWritten, 2);
+  });
+
+  it('keeps the export in outputDir with keepOutput, and accepts branch as an alias of gitBranch', async () => {
+    const root = makeTmpDir();
+    const outputDir = join(root, 'export');
+    const publish = async (options) => {
+      let args;
+      const result = await spacefastPublisher.publish({
+        files: new Map([['index.html', { body: Buffer.from('ok') }]]),
+        options: {
+          dryRun: true,
+          execFile: async (_bin, argv) => {
+            args = argv;
+            return { stdout: '{}', stderr: '' };
+          },
+          ...options,
+        },
+      });
+      return { result, stageDir: args[1], branch: args[args.indexOf('--git-branch') + 1] };
+    };
+    try {
+      const kept = await publish({ gitBranch: 'staging', branch: 'main', outputDir, keepOutput: true });
+      assert.equal(kept.branch, 'staging');
+      assert.equal(kept.result.outputDir, outputDir);
+      assert.equal(readFileSync(join(outputDir, 'index.html'), 'utf8'), 'ok');
+
+      const staged = await publish({ branch: 'dev', outputDir });
+      assert.equal(staged.branch, 'dev');
+      assert.equal(staged.result.outputDir, null);
+      assert.equal(existsSync(staged.stageDir), false);
+      assert.equal(existsSync(outputDir), true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

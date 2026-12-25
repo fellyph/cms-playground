@@ -5,6 +5,13 @@ import { resolve } from 'node:path';
 import { EXIT_CODES, PlaygroundError } from '../errors.js';
 import { listRemoteProviders } from './registry.js';
 
+const BUILTIN_SCHEME_ALIASES = Object.freeze({
+  spacefast: 'spacefast',
+  sf: 'spacefast',
+  file: 'file',
+});
+
+const SPACEFAST_HOST_RE = /^([a-z0-9][a-z0-9-]*)\.spacefast\.app$/i;
 const VALID_BRANCH_RE = /^[a-zA-Z0-9._/-]+$/;
 
 function invalidRemoteMount(message, suggestions = []) {
@@ -15,7 +22,7 @@ function invalidRemoteMount(message, suggestions = []) {
   });
 }
 
-function normalizeBranch(rawBranch, defaultBranch = 'main') {
+export function normalizeBranch(rawBranch, defaultBranch = 'main') {
   const candidate = rawBranch !== undefined && rawBranch !== null && rawBranch !== ''
     ? String(rawBranch).trim()
     : String(defaultBranch || 'main').trim();
@@ -62,7 +69,7 @@ function resolveSchemeProvider(scheme, providers) {
       return provider.name;
     }
   }
-  return null;
+  return BUILTIN_SCHEME_ALIASES[scheme] ?? null;
 }
 
 function matchHttpUrl(url, providers) {
@@ -72,7 +79,16 @@ function matchHttpUrl(url, providers) {
       return { provider: provider.name, ...matched };
     }
   }
-  return null;
+
+  // Spacefast URLs parse even when the provider is not in the list.
+  const spacefastHost = url.protocol === 'https:' ? SPACEFAST_HOST_RE.exec(url.hostname) : null;
+  return spacefastHost && {
+    provider: 'spacefast',
+    target: spacefastHost[1].toLowerCase(),
+    prefix: decodeURIComponent(url.pathname),
+    branch: url.hash ? decodeURIComponent(url.hash.slice(1)) : undefined,
+    params: Object.fromEntries(url.searchParams),
+  };
 }
 
 function parseFileUri(raw, defaultBranch) {
@@ -141,7 +157,8 @@ function parseFileUri(raw, defaultBranch) {
  * @param {{ defaultBranch?: string, providers?: Iterable<object> }} [options]
  * @returns {{ raw: string, provider: string, target: string, prefix: string, branch: string, params: Record<string, string> }}
  */
-export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = listRemoteProviders() } = {}) {
+export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = undefined } = {}) {
+  const effectiveProviders = Array.from(providers ?? listRemoteProviders());
   if (typeof raw !== 'string' || !raw.trim()) {
     throw invalidRemoteMount('Remote mount specification must be a non-empty URI string.', [
       'Example: spacefast://my-site#main or file:///tmp/cms-remote#main',
@@ -170,7 +187,7 @@ export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = 
       throw invalidRemoteMount('Malformed remote URL.');
     }
 
-    const matched = matchHttpUrl(url, providers);
+    const matched = matchHttpUrl(url, effectiveProviders);
     if (!matched || !matched.target) {
       throw invalidRemoteMount('Unsupported remote URL.', [
         'Supported URLs include https://<slug>.spacefast.app[/<prefix>][#<branch>].',
@@ -187,9 +204,12 @@ export function parseRemoteMountSpec(raw, { defaultBranch = 'main', providers = 
     };
   }
 
-  const provider = resolveSchemeProvider(scheme, providers);
+  const provider = resolveSchemeProvider(scheme, effectiveProviders);
   if (!provider) {
-    const known = new Set(Array.from(providers).flatMap((p) => [p.name, ...(p.schemes ?? [])]));
+    const known = new Set([
+      ...Object.keys(BUILTIN_SCHEME_ALIASES),
+      ...effectiveProviders.flatMap((p) => [p.name, ...(p.schemes ?? [])]),
+    ]);
     throw invalidRemoteMount(`Unknown remote provider scheme "${scheme}://".`, [
       `Registered schemes: ${Array.from(known).sort().join(', ')}.`,
     ]);

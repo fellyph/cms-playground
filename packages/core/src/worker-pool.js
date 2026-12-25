@@ -1,5 +1,6 @@
 // Opt-in multi-worker PHP-WASM request pool using node:worker_threads.
-// Dispatches HTTP exclusively on worker threads so synchronous PHP-WASM execution never blocks the main event loop.
+// Two or more workers run HTTP exclusively on worker threads, so synchronous PHP-WASM execution never blocks the
+// main event loop. A single worker needs no thread and calls the handler of the primary PHP instance.
 
 import { cpus } from 'node:os';
 import { Worker } from 'node:worker_threads';
@@ -92,21 +93,43 @@ function resolveFileNotFoundAction(adapter, reqUrl, baseUrl) {
   }
 }
 
+function createPrimarySlot(primaryHandler) {
+  return {
+    busy: false,
+    async execute(req) {
+      const phpResponse = await primaryHandler.request({
+        url: req.url,
+        method: req.method,
+        headers: req.headers,
+        body: req.body?.length ? new Uint8Array(req.body) : undefined,
+      });
+      return {
+        status: phpResponse.httpStatusCode,
+        headers: phpResponse.headers,
+        body: phpResponse.bytes,
+        isStatic: false,
+      };
+    },
+  };
+}
+
 /**
- * Creates a request pool backed by `count` worker threads.
+ * Creates a request pool. With a `count` above one, the pool starts that many worker threads.
+ * Otherwise it sends each request to `primaryHandler`, one at a time.
  */
-export async function createWorkerPool({ count, adapter, url, workerConfig, debugLog = () => {} }) {
-  debugLog(`Spawning ${count} PHP-WASM worker threads...`);
-  const workers = await Promise.all(
-    Array.from({ length: count }, () => spawnPhpWorker(workerConfig))
-  );
+export async function createWorkerPool({ count, primaryHandler, adapter, url, workerConfig, debugLog = () => {} }) {
+  let workers = [];
+  if (count > 1) {
+    debugLog(`Spawning ${count} PHP-WASM worker threads...`);
+    workers = await Promise.all(Array.from({ length: count }, () => spawnPhpWorker(workerConfig)));
+  }
 
   let closing = null;
   let primaryRunning = false;
   let nextReqId = 1;
   const waitQueue = [];
 
-  const slots = workers.map((worker) => {
+  const workerSlots = workers.map((worker) => {
     const pending = new Map();
 
     worker.on('message', (msg) => {
@@ -167,6 +190,8 @@ export async function createWorkerPool({ count, adapter, url, workerConfig, debu
       },
     };
   });
+
+  const slots = workerSlots.length > 0 ? workerSlots : [createPrimarySlot(primaryHandler)];
 
   // Primary tasks form a barrier in the same FIFO as HTTP requests. Earlier
   // requests finish in parallel, and later requests wait until the task settles.

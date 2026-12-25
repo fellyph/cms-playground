@@ -83,7 +83,7 @@ export function listRemoteProviders() {
 export function resolveRemoteProvider(rawOrLocation, opts = {}) {
   const registered = listRemoteProviders();
   const location = typeof rawOrLocation === 'string'
-    ? parseRemoteMountSpec(rawOrLocation, opts)
+    ? parseRemoteMountSpec(rawOrLocation, { ...opts, providers: registered })
     : rawOrLocation;
 
   if (!location || typeof location !== 'object' || !location.provider || !location.target) {

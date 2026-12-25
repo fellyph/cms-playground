@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { EXIT_CODES, PlaygroundError } from '../errors.js';
 import { writeFileAtomic } from '../files.js';
 import { resolveRemoteProvider } from './registry.js';
-import { formatRemoteLocation, parseRemoteMountSpec } from './spec.js';
+import { formatRemoteLocation, normalizeBranch } from './spec.js';
 import {
   REMOTE_META_FILENAME,
   buildStateManifest,
@@ -129,12 +129,8 @@ export function createRemoteSyncSession({
     defaultBranch: branch || 'main',
   });
 
-  // If an explicit branch override was passed, validate it through parseRemoteMountSpec rules.
   const location = branch && branch !== parsedLocation.branch
-    ? {
-        ...parsedLocation,
-        branch: parseRemoteMountSpec(`spacefast://validate#${branch}`).branch,
-      }
+    ? { ...parsedLocation, branch: normalizeBranch(decodeURIComponent(branch)) }
     : parsedLocation;
 
   const publicLocation = Object.freeze({
