@@ -604,4 +604,103 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
 
     await server.closeAll();
   });
+
+  it('rejects arguments that do not match the tool schema before running the tool', async () => {
+    const calls = [];
+    const record = async (options) => calls.push(options);
+    const server = createMcpServer({
+      getAdapterImpl: () => ({ name: 'joomla', label: 'Joomla' }),
+      startPlaygroundImpl: record,
+      publishStaticImpl: record,
+    });
+    const callTool = async (name, args) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.equal(res.result.isError, true, JSON.stringify(args));
+      return JSON.parse(res.result.content[0].text);
+    };
+
+    const invalid = [
+      ['publish_static', { clean: 'false' }, '/clean', 'expected boolean, got string'],
+      ['publish_static', { maxPages: 'abc' }, '/maxPages', 'expected integer, got string'],
+      ['publish_static', { maxPages: 1.5 }, '/maxPages', 'expected integer, got number'],
+      ['publish_static', { maxPages: 0 }, '/maxPages', 'expected at least 1'],
+      ['publish_static', { exclude: '/private' }, '/exclude', 'expected array, got string'],
+      ['publish_static', { exclude: ['/a', 1] }, '/exclude/1', 'expected string, got number'],
+      ['publish_static', { exclude: [null] }, '/exclude/0', 'expected string, got null'],
+      ['publish_static', { outputdir: './site' }, '/outputdir', 'unknown argument'],
+      ['start_playground', { port: 70000 }, '/port', 'expected at most 65535'],
+      ['start_playground', { verbosity: 'loud' }, '/verbosity', 'expected one of: quiet, normal, debug'],
+      ['start_playground', { autoMount: 1 }, '/autoMount', 'expected boolean or string, got number'],
+      ['fetch_page', { headers: { accept: 1 } }, '/headers/accept', 'expected string, got number'],
+      ['fetch_page', { headers: [] }, '/headers', 'expected object, got array'],
+    ];
+    for (const [name, args, pointer, reason] of invalid) {
+      const error = await callTool(name, { cms: 'joomla', ...args });
+      assert.equal(error.code, 'invalid_option');
+      assert.equal(error.pointer, pointer);
+      assert.ok(error.error.includes(reason), error.error);
+    }
+
+    const notAnObject = await callTool('list_adapters', 'joomla');
+    assert.equal(notAnObject.pointer, '');
+    assert.deepEqual(calls, []);
+  });
+
+  it('passes valid arguments through and treats null as an omitted argument', async () => {
+    let options;
+    const server = createMcpServer({
+      cwd: tmpdir(),
+      getAdapterImpl: () => ({ name: 'joomla', label: 'Joomla' }),
+      publishStaticImpl: async (received) => {
+        options = received;
+        return { manifest: {} };
+      },
+    });
+    const publish = async (args) => {
+      const res = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'publish_static', arguments: { cms: 'joomla', ...args } },
+      });
+      assert.equal(res.result.isError, false, res.result.content[0].text);
+      return options;
+    };
+
+    const explicit = await publish({ clean: true, maxPages: 3, exclude: ['/private'], php: '8.4', autoMount: true });
+    assert.deepEqual(
+      [explicit.clean, explicit.maxPages, explicit.exclude, explicit.phpVersion, explicit.autoMount],
+      [true, 3, ['/private'], '8.4', tmpdir()]
+    );
+
+    const defaults = await publish({});
+    assert.deepEqual([defaults.clean, defaults.maxPages, defaults.exclude], [false, 500, []]);
+    assert.deepEqual(
+      { ...(await publish({ clean: null, maxPages: null, exclude: null, mounts: null, php: null })), log: null },
+      { ...defaults, log: null }
+    );
+  });
+
+  it('declares tool schemas only with keywords that the server enforces', () => {
+    const enforced = new Set([
+      'type', 'description', 'properties', 'required', 'additionalProperties',
+      'items', 'enum', 'minimum', 'maximum', 'oneOf',
+    ]);
+    const visit = (schema) => {
+      for (const option of schema.oneOf ?? []) {
+        assert.deepEqual(Object.keys(option), ['type']);
+      }
+      for (const keyword of Object.keys(schema)) {
+        assert.ok(enforced.has(keyword), `Unsupported schema keyword "${keyword}"`);
+      }
+      const nested = [...Object.values(schema.properties ?? {}), schema.items, schema.additionalProperties];
+      nested.filter((entry) => entry && typeof entry === 'object').forEach(visit);
+    };
+    MCP_TOOLS.forEach((tool) => visit(tool.inputSchema));
+  });
 });

@@ -19,6 +19,7 @@ import { loadDocsCatalog, queryDocs } from './docs.js';
 import { extractPhpErrors, summarizeHtmlBody } from './fetch.js';
 import { resolveAutoMount, resolveMaybeUrl } from './inputs.js';
 import { buildCliMap, describeAdapter } from './map.js';
+import { parseToolArguments } from './tool-arguments.js';
 
 const MCP_SERVER_INFO = Object.freeze({
   name: 'cms-playground',
@@ -260,10 +261,7 @@ export const MCP_TOOLS = Object.freeze([
   },
 ]);
 
-function parseMountList(list, baseDir) {
-  if (!Array.isArray(list)) {
-    return [];
-  }
+function parseMountList(list = [], baseDir) {
   return list.map((spec) => parseMountSpec(spec, baseDir));
 }
 
@@ -327,7 +325,7 @@ export function createMcpServer(deps = {}) {
   let nextId = 1;
 
   function requireAdapter(cmsName) {
-    if (!cmsName || typeof cmsName !== 'string') {
+    if (!cmsName) {
       throw new PlaygroundError('Parameter "cms" is required.', {
         code: 'missing_cms',
         exitCode: EXIT_CODES.VALIDATION,
@@ -347,7 +345,7 @@ export function createMcpServer(deps = {}) {
   }
 
   function requireInstance(id) {
-    if (!id || typeof id !== 'string') {
+    if (!id) {
       throw new PlaygroundError('Parameter "id" is required.', {
         code: 'missing_option',
         exitCode: EXIT_CODES.VALIDATION,
@@ -395,7 +393,7 @@ export function createMcpServer(deps = {}) {
     };
   }
 
-  async function callTool(name, args = {}) {
+  async function callTool(name, args) {
     switch (name) {
       case 'list_adapters': {
         const adapters = listAdaptersImpl().map(describeAdapter);
@@ -461,8 +459,8 @@ export function createMcpServer(deps = {}) {
         const catalog = loadDocsCatalogImpl();
         const result = queryDocsImpl(
           {
-            query: typeof args.query === 'string' && args.query.trim() ? [args.query] : [],
-            all: Boolean(args.all),
+            query: args.query?.trim() ? [args.query] : [],
+            all: args.all ?? false,
           },
           catalog
         );
@@ -480,9 +478,9 @@ export function createMcpServer(deps = {}) {
           outputDir: resolve(baseDir, args.outputDir ?? './dist'),
           target: args.target ?? 'local',
           baseUrl: args.baseUrl ?? null,
-          clean: Boolean(args.clean),
+          clean: args.clean ?? false,
           maxPages: args.maxPages ?? 500,
-          exclude: Array.isArray(args.exclude) ? args.exclude : [],
+          exclude: args.exclude ?? [],
         };
         if (args.id) {
           const entry = requireInstance(args.id);
@@ -514,7 +512,7 @@ export function createMcpServer(deps = {}) {
 
       case 'run_blueprint': {
         const adapter = requireAdapter(args.cms);
-        if (!args.blueprint || typeof args.blueprint !== 'string') {
+        if (!args.blueprint) {
           throw new PlaygroundError('Parameter "blueprint" is required.', {
             code: 'missing_option',
             exitCode: EXIT_CODES.VALIDATION,
@@ -539,14 +537,14 @@ export function createMcpServer(deps = {}) {
       }
 
       case 'run_cms_cli': {
-        if (!Array.isArray(args.args)) {
+        if (!args.args) {
           throw new PlaygroundError('Parameter "args" must be an array of strings.', {
             code: 'invalid_option',
             exitCode: EXIT_CODES.VALIDATION,
             suggestions: ['Pass "args" as an array of CLI argument strings, e.g. ["user:list"].'],
           });
         }
-        const cliArgs = args.args.map(String);
+        const cliArgs = args.args;
         const logs = [];
         const report = ({ exitCode, stdout = '', stderr = '' }) => ({ exitCode, stdout, stderr, logs });
 
@@ -584,10 +582,8 @@ export function createMcpServer(deps = {}) {
       }
 
       case 'fetch_page': {
-        const reqPath = typeof args.path === 'string' && args.path.length > 0
-          ? (args.path.startsWith('/') ? args.path : `/${args.path}`)
-          : '/';
-        const method = typeof args.method === 'string' ? args.method.toUpperCase() : 'GET';
+        const reqPath = args.path?.startsWith('/') ? args.path : `/${args.path ?? ''}`;
+        const method = args.method?.toUpperCase() ?? 'GET';
 
         let targetUrl;
         let ephemeralInstance = null;
@@ -626,9 +622,8 @@ export function createMcpServer(deps = {}) {
           const truncated = rawBytes.length > MAX_FETCH_BODY_BYTES;
           const bodyText = rawBytes.subarray(0, MAX_FETCH_BODY_BYTES).toString('utf8');
           const phpErrors = extractPhpErrors(bodyText);
-          const format = args.format === 'summary' ? 'summary' : 'full';
-          const includeHeaders =
-            args.includeHeaders !== undefined ? Boolean(args.includeHeaders) : format === 'full';
+          const isSummary = args.format === 'summary';
+          const includeHeaders = args.includeHeaders ?? !isSummary;
           const response = {
             url: targetUrl,
             path: reqPath,
@@ -639,7 +634,7 @@ export function createMcpServer(deps = {}) {
             bytes: rawBytes.length,
           };
 
-          if (format === 'summary') {
+          if (isSummary) {
             const { title, excerpt } = summarizeHtmlBody(bodyText);
             return { ...response, title, excerpt, phpErrors };
           }
@@ -654,7 +649,7 @@ export function createMcpServer(deps = {}) {
 
       case 'read_php_logs': {
         const entry = requireInstance(args.id);
-        const tail = Number.isInteger(args.tail) && args.tail > 0 ? Math.min(args.tail, MAX_LOG_LINES) : 100;
+        const tail = args.tail ?? 100;
         return {
           id: entry.id,
           totalLines: entry.logs.length,
@@ -732,9 +727,9 @@ export function createMcpServer(deps = {}) {
     if (method === 'tools/call') {
       const toolName = params?.name;
       const toolArgs = params?.arguments ?? {};
-      const known = MCP_TOOLS.some((t) => t.name === toolName);
+      const tool = MCP_TOOLS.find((t) => t.name === toolName);
 
-      if (!known) {
+      if (!tool) {
         return {
           jsonrpc: '2.0',
           id,
@@ -743,7 +738,7 @@ export function createMcpServer(deps = {}) {
       }
 
       try {
-        const result = await callTool(toolName, toolArgs);
+        const result = await callTool(toolName, parseToolArguments(tool, toolArgs));
         return {
           jsonrpc: '2.0',
           id,
