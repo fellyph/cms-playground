@@ -41,7 +41,7 @@ const STRING_FIELDS = [
   'publishAccess',
 ];
 
-const PUBLISH_ACCESS_LEVELS = Object.freeze(['private', 'team', 'public']);
+export const PUBLISH_ACCESS_LEVELS = Object.freeze(['private', 'team', 'public']);
 
 /**
  * Walks up from `startDir` toward the filesystem root looking for `.cms-playground.json`.

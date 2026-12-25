@@ -56,6 +56,22 @@ function buildCmsSelectionFlags(adapters) {
 }
 
 /**
+ * Public metadata of an adapter, as `list --json`, `map --json` and the MCP server report it.
+ */
+export function describeAdapter(adapter) {
+  return {
+    name: adapter.name,
+    aliases: [...(adapter.aliases ?? [])],
+    label: adapter.label,
+    defaultVersion: adapter.defaultVersion ?? null,
+    defaultPhp: adapter.defaultPhp ?? null,
+    supportedPhp: [...(adapter.supportedPhp ?? [])],
+    adminPath: adapter.adminPath ?? '/',
+    cliEntrypoint: adapter.cliEntrypoint ?? null,
+  };
+}
+
+/**
  * Dynamically builds the machine-readable CLI & Blueprint catalog from registered adapters and core definitions.
  */
 export function buildCliMap() {
@@ -243,16 +259,7 @@ export function buildCliMap() {
     },
   ];
 
-  const adapters = registeredAdapters.map((adapter) => ({
-    name: adapter.name,
-    aliases: [...(adapter.aliases ?? [])],
-    label: adapter.label,
-    defaultVersion: adapter.defaultVersion ?? null,
-    defaultPhp: adapter.defaultPhp ?? null,
-    supportedPhp: [...(adapter.supportedPhp ?? [])],
-    adminPath: adapter.adminPath ?? '/',
-    cliEntrypoint: adapter.cliEntrypoint ?? null,
-  }));
+  const adapters = registeredAdapters.map(describeAdapter);
 
   const blueprintSteps = [];
 

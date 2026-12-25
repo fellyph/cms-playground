@@ -1,15 +1,15 @@
 // Scaffolds and idempotently updates the @cms-playground guidance block in AGENTS.md.
 
+import { lstatSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { EXIT_CODES, PlaygroundError, getAdapter, listAdapters } from '@cms-playground/core';
+  EXIT_CODES,
+  PlaygroundError,
+  getAdapter,
+  listAdapters,
+  writeFileAtomic,
+} from '@cms-playground/core';
+import { findProjectConfigPath } from './project-config.js';
 
 const AGENTS_FILENAME = 'AGENTS.md';
 export const AGENTS_START_MARKER = '<!-- CMS-PLAYGROUND START -->';
@@ -28,31 +28,17 @@ function countOccurrences(haystack, needle) {
 }
 
 /**
- * Walks up from projectDir looking for `.cms-playground.json`.
+ * Reads the nearest `.cms-playground.json`. A malformed file counts as no config.
  */
-function findProjectConfig(projectDir) {
-  let current = resolve(projectDir);
-
-  while (true) {
-    const candidate = join(current, '.cms-playground.json');
-    if (existsSync(candidate)) {
-      try {
-        const raw = readFileSync(candidate, 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return { path: candidate, config: parsed };
-        }
-      } catch {
-        // Ignore malformed config here; fall back to auto-mount heuristics.
-        return null;
-      }
-    }
-
-    const parent = dirname(current);
-    if (parent === current) {
-      return null;
-    }
-    current = parent;
+function readProjectConfig(projectDir) {
+  const path = findProjectConfigPath(projectDir);
+  if (!path) {
+    return null;
+  }
+  try {
+    return { path, config: JSON.parse(readFileSync(path, 'utf8')) };
+  } catch {
+    return null;
   }
 }
 
@@ -61,7 +47,7 @@ function findProjectConfig(projectDir) {
  */
 async function detectProjectCms(projectDir, { getAdapterImpl = getAdapter, listAdaptersImpl = listAdapters } = {}) {
   const absDir = resolve(projectDir);
-  const foundConfig = findProjectConfig(absDir);
+  const foundConfig = readProjectConfig(absDir);
 
   if (foundConfig?.config?.cms && typeof foundConfig.config.cms === 'string') {
     const adapter = getAdapterImpl(foundConfig.config.cms);
@@ -260,14 +246,6 @@ export function mergeAgentsContent(existingContent, block, filePath = AGENTS_FIL
     action: 'update',
     content: `${existingContent}${separator}${block}\n`,
   };
-}
-
-function writeFileAtomic(filePath, content) {
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true });
-  const tmpPath = join(dir, `.${process.pid}.${Date.now()}.tmp`);
-  writeFileSync(tmpPath, content, 'utf8');
-  renameSync(tmpPath, filePath);
 }
 
 /**

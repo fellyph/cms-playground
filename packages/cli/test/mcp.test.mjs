@@ -52,6 +52,7 @@ function createMockDeps() {
           version: version ?? adapter.defaultVersion,
           phpVersion: phpVersion ?? adapter.defaultPhp,
           mounts: [],
+          runCli: async (args) => ({ exitCode: 0, stdout: JSON.stringify({ args, from: url }), stderr: '' }),
           close: async () => {
             closedIds.push(url);
           },
@@ -178,7 +179,11 @@ describe('@cms-playground/cli MCP server', () => {
 
     const cliOut = await call(5, 'run_cms_cli', { id: 'pg_1', args: ['user:list'] });
     assert.equal(cliOut.exitCode, 0);
-    assert.deepEqual(JSON.parse(cliOut.stdout).args, ['user:list']);
+    assert.deepEqual(JSON.parse(cliOut.stdout), { args: ['user:list'], from: started.url });
+
+    const ephemeralCli = await call(51, 'run_cms_cli', { cms: 'joomla', args: ['user:list'] });
+    assert.deepEqual(JSON.parse(ephemeralCli.stdout), { args: ['user:list'] });
+    assert.match(ephemeralCli.logs[0], /Executing cli with user:list/);
 
     const bpOut = await call(6, 'run_blueprint', { cms: 'joomla', blueprint: './bp.json' });
     assert.equal(bpOut.stepsRun, 2);

@@ -1,22 +1,11 @@
 // Configures coding agent clients with the bundled @cms-playground Skill and MCP server entry.
 
-import { randomBytes } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { EXIT_CODES, PlaygroundError } from '@cms-playground/core';
+import { EXIT_CODES, PlaygroundError, writeFileAtomic } from '@cms-playground/core';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const BUNDLED_SKILL_DIR = resolve(__dirname, '../skills/cms-playground');
@@ -382,34 +371,6 @@ function pickBaseDir(targetPath, homeDir, projectDir) {
 }
 
 /**
- * Atomically writes UTF-8 text to a file (creating parent directories if needed)
- * while preserving existing file permissions and cleaning up temp files on error.
- */
-function writeFileAtomic(filePath, content, existingMode) {
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true });
-  const tmpPath = join(dir, `.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
-  try {
-    writeFileSync(
-      tmpPath,
-      content,
-      existingMode !== undefined ? { encoding: 'utf8', mode: existingMode } : 'utf8'
-    );
-    if (existingMode !== undefined && process.platform !== 'win32') {
-      chmodSync(tmpPath, existingMode);
-    }
-    renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw err;
-  }
-}
-
-/**
  * Plans and optionally executes agent setup (bundled Skill + MCP config).
  */
 export async function setupAgent(options = {}) {
@@ -528,7 +489,7 @@ export async function setupAgent(options = {}) {
       }
 
       if (!dryRun) {
-        writeFileAtomic(destPath, file.content, stat.mode & 0o777);
+        writeFileAtomic(destPath, file.content, { mode: stat.mode & 0o777 });
       }
       actions.push({ kind: 'skill', agent: plan.agent, path: destPath, action: 'update' });
     }
@@ -586,7 +547,7 @@ export async function setupAgent(options = {}) {
         writeFileAtomic(
           mcp.path,
           `${JSON.stringify(nextConfig, null, 2)}\n`,
-          stat ? stat.mode & 0o777 : undefined
+          stat ? { mode: stat.mode & 0o777 } : undefined
         );
       }
       actions.push({ kind: 'mcp', agent: target.id, path: mcp.path, action: actionType });
