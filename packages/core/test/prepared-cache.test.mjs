@@ -71,6 +71,27 @@ describe('@cms-playground/core prepared-cache', () => {
     }
   });
 
+  it('treats a prepared site without usable credentials as a miss and rebuilds it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-prep-creds-'));
+    const key = { cacheDir: join(root, 'cache'), cms: 'wp', version: 'latest', phpVersion: '8.4', fingerprint: 'fp' };
+    const credentials = { username: 'admin', password: 'secret-value' };
+    const commit = () =>
+      commitPreparedSite({ ...key, stagingDir: createPreparedStagingDir(key.cacheDir), credentials });
+    try {
+      const { preparedDir, meta } = commit();
+
+      for (const damaged of [null, undefined, {}, { username: 'admin' }, { password: 'secret-value' }]) {
+        writeFileSync(join(preparedDir, PREPARED_META_FILE), JSON.stringify({ ...meta, credentials: damaged }));
+        assert.equal(findPreparedSite(key), null);
+      }
+
+      commit();
+      assert.deepEqual(findPreparedSite(key).meta.credentials, credentials);
+    } finally {
+      removeDirForce(root);
+    }
+  });
+
   it('round-trips hot lower-layer files, dirs, misses, and dir listings through writeHotPack and loadHotPackAsync', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cms-pg-hotpack-test-'));
     try {
