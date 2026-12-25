@@ -2,23 +2,9 @@
 
 import { posix } from 'node:path';
 
-const SKIP_SCHEMES_RE = /^(?:mailto:|tel:|javascript:|data:|blob:|about:|#)/i;
+export const SKIP_SCHEMES_RE = /^(?:mailto:|tel:|javascript:|data:|blob:|about:|#)/i;
 const STATIC_ASSET_EXT_RE =
   /\.(?:css|js|mjs|cjs|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|otf|mp4|webm|mp3|ogg|pdf|map|json|xml|txt|webmanifest)$/i;
-
-const IGNORED_QUERY_PARAMS = new Set([
-  's',
-  'replytocom',
-  'preview',
-  'preview_id',
-  'preview_nonce',
-  'nonce',
-  '_wpnonce',
-  'fbclid',
-  'gclid',
-  'mc_cid',
-  'mc_eid',
-]);
 
 const SKIP_CRAWL_QUERY_PARAMS = new Set([
   's',
@@ -110,9 +96,6 @@ function extractContentQueryParams(pathname, search = '') {
 
   for (const [key, value] of params.entries()) {
     const lower = key.toLowerCase();
-    if (lower.startsWith('utm_') || IGNORED_QUERY_PARAMS.has(lower)) {
-      continue;
-    }
     if (CONTENT_QUERY_PARAMS.has(lower) && value !== '') {
       kept.push([lower, value]);
     }
@@ -158,11 +141,15 @@ export function normalizeBaseUrl(baseUrl) {
   return `${parsed.origin}${pathname}`;
 }
 
+function mediaTypeOf(contentType) {
+  return String(contentType).split(';')[0].trim().toLowerCase();
+}
+
 /**
  * Returns true if the given Content-Type header represents an HTML document.
  */
 export function isHtmlContentType(contentType = '') {
-  const mediaType = String(contentType).split(';')[0].trim().toLowerCase();
+  const mediaType = mediaTypeOf(contentType);
   return mediaType === 'text/html' || mediaType === 'application/xhtml+xml';
 }
 
@@ -170,29 +157,21 @@ export function isHtmlContentType(contentType = '') {
  * Returns true if the given Content-Type header represents CSS.
  */
 export function isCssContentType(contentType = '') {
-  const mediaType = String(contentType).split(';')[0].trim().toLowerCase();
-  return mediaType === 'text/css';
+  return mediaTypeOf(contentType) === 'text/css';
 }
 
 /**
  * Returns true if the given Content-Type header represents XML (sitemaps, RSS, Atom).
  */
 export function isXmlContentType(contentType = '') {
-  const mediaType = String(contentType).split(';')[0].trim().toLowerCase();
-  return (
-    mediaType === 'application/xml' ||
-    mediaType === 'text/xml' ||
-    mediaType === 'application/rss+xml' ||
-    mediaType === 'application/atom+xml'
-  );
+  return CONTENT_TYPE_EXTENSIONS[mediaTypeOf(contentType)] === '.xml';
 }
 
 /**
  * Infers a safe static file extension from a Content-Type header.
  */
 export function extensionForContentType(contentType = '') {
-  const mediaType = String(contentType).split(';')[0].trim().toLowerCase();
-  return CONTENT_TYPE_EXTENSIONS[mediaType] ?? '.bin';
+  return CONTENT_TYPE_EXTENSIONS[mediaTypeOf(contentType)] ?? '.bin';
 }
 
 /**
@@ -278,21 +257,18 @@ export function outputPathForUrlPath(urlPath, contentType = 'text/html', search 
     return `index${extensionForContentType(contentType)}`;
   }
 
-  const mediaType = String(contentType).split(';')[0].trim().toLowerCase();
-
   // Avoid emitting raw .php files (e.g. Joomla's /index.php?format=feed&type=rss), which also
   // collide with /index.php/<sef-path> directories on disk.
   if (/\.php$/i.test(trimmed)) {
-    const ext = CONTENT_TYPE_EXTENSIONS[mediaType] ?? '.bin';
+    const ext = extensionForContentType(contentType);
     const base = trimmed.replace(/\.php$/i, '');
     return querySlug ? `${base}-${querySlug}${ext}` : `${base}${ext}`;
   }
 
   // Map extensionless XML/RSS/Atom/JSON endpoints (e.g. WordPress /feed and /feed/comments)
   // to <path>/index.<ext> so they never collide with nested routes.
-  if (!posix.extname(trimmed) && EXTENSIONLESS_INDEX_TYPES.has(mediaType)) {
-    const ext = CONTENT_TYPE_EXTENSIONS[mediaType] ?? '.xml';
-    return `${trimmed}/index${ext}`;
+  if (!posix.extname(trimmed) && EXTENSIONLESS_INDEX_TYPES.has(mediaTypeOf(contentType))) {
+    return `${trimmed}/index${extensionForContentType(contentType)}`;
   }
 
   return trimmed;

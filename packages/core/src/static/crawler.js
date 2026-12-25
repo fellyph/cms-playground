@@ -2,6 +2,7 @@
 
 import { posix } from 'node:path';
 import {
+  SKIP_SCHEMES_RE,
   decodeHtmlEntities,
   extensionForContentType,
   hasSkippedQueryParam,
@@ -13,7 +14,6 @@ import {
   outputPathForUrlPath,
 } from './rewriter.js';
 
-const SKIP_SCHEMES_RE = /^(?:mailto:|tel:|javascript:|data:|blob:|about:|#)/i;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECT_HOPS = 5;
 const NOT_FOUND_PROBE_PATH = '/__cms-playground-404-probe__';
@@ -78,142 +78,93 @@ function resolveInternalUrl(rawUrl, currentUrl, siteOrigin) {
   };
 }
 
-/**
- * Extracts internal URLs referenced from CSS (url(...) and @import).
- */
-function extractLinksFromCss(css, currentUrl, siteOrigin) {
-  const results = [];
+function captures(text, regex, group) {
+  return Array.from(text.matchAll(regex), (match) => match[group]);
+}
 
-  for (const match of css.matchAll(/url\(\s*(["']?)([^)"']+)\1\s*\)/gi)) {
-    const resolved = resolveInternalUrl(match[2], currentUrl, siteOrigin);
-    if (resolved) {
-      results.push(resolved);
-    }
-  }
-
-  for (const match of css.matchAll(/@import\s+(["'])([^"']+)\1/gi)) {
-    const resolved = resolveInternalUrl(match[2], currentUrl, siteOrigin);
-    if (resolved) {
-      results.push(resolved);
-    }
-  }
-
-  return results;
+function stringValues(value) {
+  return value && typeof value === 'object'
+    ? Object.values(value).filter((entry) => typeof entry === 'string')
+    : [];
 }
 
 /**
- * Extracts internal URLs referenced from an HTML document (standard links, lazy attributes, SVG, OG, importmap, CSS).
+ * Lists raw URLs referenced from CSS (url(...) and @import).
  */
-function extractLinksFromHtml(html, currentUrl, siteOrigin) {
-  const results = [];
+function cssUrls(css) {
+  return [
+    ...captures(css, /url\(\s*(["']?)([^)"']+)\1\s*\)/gi, 2),
+    ...captures(css, /@import\s+(["'])([^"']+)\1/gi, 2),
+  ];
+}
 
+/**
+ * Lists raw URLs referenced from HTML (standard links, lazy attributes, SVG, OG, importmap, CSS).
+ */
+function htmlUrls(html) {
   // Standard + lazy-load + SVG attributes (note: <form action> is intentionally not matched).
-  for (const match of html.matchAll(
-    /\s(?:href|src|poster|data|data-src|data-bg|data-background|xlink:href)\s*=\s*(["'])([^"']*)\1/gi
-  )) {
-    const resolved = resolveInternalUrl(match[2], currentUrl, siteOrigin);
-    if (resolved) {
-      results.push(resolved);
-    }
-  }
+  const urls = captures(
+    html,
+    /\s(?:href|src|poster|data|data-src|data-bg|data-background|xlink:href)\s*=\s*(["'])([^"']*)\1/gi,
+    2
+  );
 
   // srcset and data-srcset attributes ("img-1x.png 1x, img-2x.png 2x").
-  for (const match of html.matchAll(/\s(?:srcset|data-srcset)\s*=\s*(["'])([^"']*)\1/gi)) {
-    for (const candidate of match[2].split(',')) {
-      const url = candidate.trim().split(/\s+/)[0];
-      const resolved = resolveInternalUrl(url, currentUrl, siteOrigin);
-      if (resolved) {
-        results.push(resolved);
-      }
-    }
+  for (const srcset of captures(html, /\s(?:srcset|data-srcset)\s*=\s*(["'])([^"']*)\1/gi, 2)) {
+    urls.push(...srcset.split(',').map((candidate) => candidate.trim().split(/\s+/)[0]));
   }
 
   // <meta http-equiv="refresh" content="0; url=...">
-  for (const match of html.matchAll(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*(["'])([^"']*)\1/gi)) {
-    const urlMatch = match[2].match(/url\s*=\s*([^;\s]+)/i);
-    if (urlMatch) {
-      const resolved = resolveInternalUrl(urlMatch[1], currentUrl, siteOrigin);
-      if (resolved) {
-        results.push(resolved);
-      }
-    }
+  for (const content of captures(
+    html,
+    /<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*(["'])([^"']*)\1/gi,
+    2
+  )) {
+    urls.push(content.match(/url\s*=\s*([^;\s]+)/i)?.[1]);
   }
 
   // <meta property="og:image" content="..."> and <meta name="twitter:image" content="...">
-  for (const match of html.matchAll(
-    /<meta\b[^>]*(?:property|name)\s*=\s*["'](?:og:image|twitter:image)["'][^>]*content\s*=\s*(["'])([^"']*)\1/gi
-  )) {
-    const resolved = resolveInternalUrl(match[2], currentUrl, siteOrigin);
-    if (resolved) {
-      results.push(resolved);
-    }
-  }
+  urls.push(
+    ...captures(
+      html,
+      /<meta\b[^>]*(?:property|name)\s*=\s*["'](?:og:image|twitter:image)["'][^>]*content\s*=\s*(["'])([^"']*)\1/gi,
+      2
+    )
+  );
 
   // <script type="importmap"> JSON imports & scopes (Joomla 5/6 and modern ES modules)
-  for (const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+  for (const json of captures(html, /<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi, 1)) {
     try {
-      const parsed = JSON.parse(match[1]);
-      const collect = (obj) => {
-        if (!obj || typeof obj !== 'object') {
-          return;
-        }
-        for (const value of Object.values(obj)) {
-          if (typeof value === 'string') {
-            const resolved = resolveInternalUrl(value, currentUrl, siteOrigin);
-            if (resolved) {
-              results.push(resolved);
-            }
-          }
-        }
-      };
-      collect(parsed.imports);
-      if (parsed.scopes && typeof parsed.scopes === 'object') {
-        for (const scopeMap of Object.values(parsed.scopes)) {
-          collect(scopeMap);
-        }
+      const { imports, scopes } = JSON.parse(json);
+      urls.push(...stringValues(imports));
+      if (scopes && typeof scopes === 'object') {
+        urls.push(...Object.values(scopes).flatMap(stringValues));
       }
     } catch {
       // Ignore malformed importmap JSON.
     }
   }
 
-  // Inline style="...url(...)..." and style='...url(...)...'
-  for (const match of html.matchAll(/\sstyle\s*=\s*"([^"]*url\([^"]*)"/gi)) {
-    results.push(...extractLinksFromCss(match[1], currentUrl, siteOrigin));
-  }
-  for (const match of html.matchAll(/\sstyle\s*=\s*'([^']*url\([^']*)'/gi)) {
-    results.push(...extractLinksFromCss(match[1], currentUrl, siteOrigin));
-  }
-
-  // <style>...</style> blocks
-  for (const match of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
-    results.push(...extractLinksFromCss(match[1], currentUrl, siteOrigin));
+  // Inline style="...url(...)..." and style='...url(...)...', then <style>...</style> blocks.
+  for (const css of [
+    ...captures(html, /\sstyle\s*=\s*"([^"]*url\([^"]*)"/gi, 1),
+    ...captures(html, /\sstyle\s*=\s*'([^']*url\([^']*)'/gi, 1),
+    ...captures(html, /<style\b[^>]*>([\s\S]*?)<\/style>/gi, 1),
+  ]) {
+    urls.push(...cssUrls(css));
   }
 
-  return results;
+  return urls;
 }
 
 /**
- * Extracts internal URLs referenced from XML (sitemap.xml <loc>, Atom/RSS href).
+ * Lists raw URLs referenced from XML (sitemap.xml <loc>, Atom/RSS href).
  */
-function extractLinksFromXml(xml, currentUrl, siteOrigin) {
-  const results = [];
-
-  for (const match of xml.matchAll(/<loc>([^<]+)<\/loc>/gi)) {
-    const resolved = resolveInternalUrl(match[1], currentUrl, siteOrigin);
-    if (resolved) {
-      results.push(resolved);
-    }
-  }
-
-  for (const match of xml.matchAll(/\shref\s*=\s*(["'])([^"']*)\1/gi)) {
-    const resolved = resolveInternalUrl(match[2], currentUrl, siteOrigin);
-    if (resolved) {
-      results.push(resolved);
-    }
-  }
-
-  return results;
+function xmlUrls(xml) {
+  return [
+    ...captures(xml, /<loc>([^<]+)<\/loc>/gi, 1),
+    ...captures(xml, /\shref\s*=\s*(["'])([^"']*)\1/gi, 2),
+  ];
 }
 
 /**
@@ -324,6 +275,15 @@ export async function crawlSite({
       optional,
       referrer,
     });
+  };
+
+  const enqueueLinks = (rawUrls, sourceUrl, { referrer, optional = false }) => {
+    for (const rawUrl of rawUrls) {
+      const link = resolveInternalUrl(rawUrl, sourceUrl, siteOrigin);
+      if (link) {
+        enqueue(link.pathname, { search: link.search, requestPath: link.requestPath, referrer, optional });
+      }
+    }
   };
 
   for (const seed of seeds) {
@@ -479,31 +439,11 @@ export async function crawlSite({
         if (postForms && postForms.length > 0) {
           warnings.push({ type: 'dynamic-form', path: currentRouteKey, count: postForms.length });
         }
-        for (const link of extractLinksFromHtml(text, finalSourceUrl, siteOrigin)) {
-          enqueue(link.pathname, {
-            search: link.search,
-            requestPath: link.requestPath,
-            referrer: currentRouteKey,
-          });
-        }
+        enqueueLinks(htmlUrls(text), finalSourceUrl, { referrer: currentRouteKey });
       } else if (isCssContentType(contentType)) {
-        const text = new TextDecoder().decode(body);
-        for (const link of extractLinksFromCss(text, finalSourceUrl, siteOrigin)) {
-          enqueue(link.pathname, {
-            search: link.search,
-            requestPath: link.requestPath,
-            referrer: currentRouteKey,
-          });
-        }
+        enqueueLinks(cssUrls(new TextDecoder().decode(body)), finalSourceUrl, { referrer: currentRouteKey });
       } else if (isXmlContentType(contentType)) {
-        const text = new TextDecoder().decode(body);
-        for (const link of extractLinksFromXml(text, finalSourceUrl, siteOrigin)) {
-          enqueue(link.pathname, {
-            search: link.search,
-            requestPath: link.requestPath,
-            referrer: currentRouteKey,
-          });
-        }
+        enqueueLinks(xmlUrls(new TextDecoder().decode(body)), finalSourceUrl, { referrer: currentRouteKey });
       }
     }
   };
@@ -528,14 +468,7 @@ export async function crawlSite({
 
         // Enqueue any CSS/image assets referenced only by the 404 page (without crawling extra HTML pages).
         const text = new TextDecoder().decode(body);
-        for (const link of extractLinksFromHtml(text, probeUrl, siteOrigin)) {
-          enqueue(link.pathname, {
-            optional: true,
-            search: link.search,
-            requestPath: link.requestPath,
-            referrer: '/404.html',
-          });
-        }
+        enqueueLinks(htmlUrls(text), probeUrl, { referrer: '/404.html', optional: true });
         await processQueue({ htmlAllowed: false });
       }
     } catch {
