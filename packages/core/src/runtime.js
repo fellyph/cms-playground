@@ -399,6 +399,9 @@ export function routeToIndexPhp(relativePath) {
  * Loads a CMS login form and submits it in the same session.
  *
  * @param {object} options
+ * @param {(request: object) => Promise<object>} options.dispatch Sends one request to the running site
+ * @param {string} options.url Site URL, which provides the Host header
+ * @param {string} options.path Path that serves the form and receives it
  * @param {(html: string) => Record<string, string>} options.buildFields Form fields, given the login page HTML
  * @param {string} options.fallbackLocation Where to go when the CMS answers without a redirect
  * @returns {Promise<{ status: number, location: string, cookies: string[] }>}
