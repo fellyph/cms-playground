@@ -5,14 +5,16 @@ import metadata from './metadata.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
+  DEFAULT_CMS_STATE_PATHS,
   DOCUMENT_ROOT,
-  extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   moveDirectoryContents,
   phpSingleQuote,
+  routeToIndexPhp,
   runPhpCode,
-  toCookieHeader,
+  runPhpWithData,
+  submitLoginForm,
 } from '@cms-playground/core';
 
 const DRUPAL_VERSION_RE = /^(latest|default|[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9.]+)?)$/;
@@ -55,12 +57,10 @@ function drupalBootstrapSnippet(rootExpr) {
 
 const blueprintSteps = {
   async setSiteName({ name }, context) {
-    context.php.writeFile('/tmp/drupal-sitename.json', JSON.stringify({ name: String(name ?? '') }));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      { name: String(name ?? '') },
       `
-      $data = json_decode(file_get_contents('/tmp/drupal-sitename.json'), true);
-      unlink('/tmp/drupal-sitename.json');
       ${drupalBootstrapSnippet(phpSingleQuote(context.documentRoot))}
       \\Drupal::configFactory()->getEditable('system.site')->set('name', $data['name'])->save();
       drupal_flush_all_caches();
@@ -106,12 +106,10 @@ const blueprintSteps = {
       throw new Error(`Invalid Drupal front page path "${path}". Expected a path starting with "/".`);
     }
 
-    context.php.writeFile('/tmp/drupal-frontpage.json', JSON.stringify({ path: frontPath }));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      { path: frontPath },
       `
-      $data = json_decode(file_get_contents('/tmp/drupal-frontpage.json'), true);
-      unlink('/tmp/drupal-frontpage.json');
       ${drupalBootstrapSnippet(phpSingleQuote(context.documentRoot))}
       \\Drupal::configFactory()->getEditable('system.site')->set('page.front', $data['path'])->save();
       drupal_flush_all_caches();
@@ -131,22 +129,17 @@ const blueprintSteps = {
       throw new Error(`Invalid Drupal content type machine name "${type}"`);
     }
 
-    context.php.writeFile(
-      '/tmp/drupal-node.json',
-      JSON.stringify({
+    await runPhpWithData(
+      context.php,
+      {
         title: title.trim(),
         type: bundle,
         body: String(body ?? ''),
         status: status ? 1 : 0,
         promote: promote ? 1 : 0,
         setFrontPage: Boolean(setFrontPage),
-      })
-    );
-    await runPhpCode(
-      context.php,
+      },
       `
-      $data = json_decode(file_get_contents('/tmp/drupal-node.json'), true);
-      unlink('/tmp/drupal-node.json');
       ${drupalBootstrapSnippet(phpSingleQuote(context.documentRoot))}
 
       $bundle = $data['type'];
@@ -225,7 +218,7 @@ const blueprintSteps = {
 export const drupalAdapter = {
   ...metadata,
   phpExtensions: ['intl'],
-  statePaths: ['sites/default/files', 'sites/default/settings.php'],
+  statePaths: DEFAULT_CMS_STATE_PATHS.drupal,
   staticExport: {
     exclude: ['/user', '/admin', '/core/install.php', '/node/add', '/batch'],
   },
@@ -272,26 +265,8 @@ export const drupalAdapter = {
     };
   },
 
-  async reconfigurePrepared({ php, documentRoot, password, preparedCredentials }) {
-    if (!preparedCredentials?.password) {
-      const dbPath = `${documentRoot}/sites/default/files/.ht.sqlite`;
-      if (php.fileExists(dbPath)) {
-        await runPhpCode(
-          php,
-          `
-          $db = new PDO('sqlite:' . ${phpSingleQuote(dbPath)});
-          $stmt = $db->prepare('UPDATE users_field_data SET pass = ? WHERE uid = 1');
-          $stmt->execute([password_hash(${phpSingleQuote(password)}, PASSWORD_BCRYPT, ['cost' => 4])]);
-          `
-        );
-      }
-    }
-
-    return {
-      username: preparedCredentials?.username ?? 'admin',
-      password: preparedCredentials?.password ?? password,
-    };
-  },
+  // Drupal takes its URL from each request, so a prepared site needs no changes.
+  reconfigurePrepared() {},
 
   async resolveBundle({ version, cacheDir, log }) {
     const resolvedVersion = validateDrupalVersion(version);
@@ -339,14 +314,12 @@ export const drupalAdapter = {
 
     if (!site && !php.fileExists(`${documentRoot}/sites/default/settings.php`)) {
       log?.('Installing Drupal on SQLite (minimal profile)...');
-      php.writeFile('/tmp/drupal-install.json', JSON.stringify({ root: documentRoot, url, password }));
-      await runPhpCode(
+      await runPhpWithData(
         php,
+        { root: documentRoot, url, password },
         `
-        $cfg = json_decode(file_get_contents('/tmp/drupal-install.json'), true);
-        unlink('/tmp/drupal-install.json');
-        $root = $cfg['root'];
-        $parsed = parse_url($cfg['url']);
+        $root = $data['root'];
+        $parsed = parse_url($data['url']);
         $host = $parsed['host'] ?? '127.0.0.1';
         $port = (string) ($parsed['port'] ?? 80);
 
@@ -383,8 +356,8 @@ export const drupalAdapter = {
                         'name' => 'admin',
                         'mail' => 'admin@example.com',
                         'pass' => [
-                            'pass1' => $cfg['password'],
-                            'pass2' => $cfg['password'],
+                            'pass1' => $data['password'],
+                            'pass2' => $data['password'],
                         ],
                     ],
                     'enable_update_status_module' => false,
@@ -433,62 +406,30 @@ export const drupalAdapter = {
     };
   },
 
-  getFileNotFoundAction(relativePath) {
-    if (relativePath.endsWith('.php')) {
-      return { type: '404' };
-    }
+  getFileNotFoundAction: routeToIndexPhp,
 
-    return { type: 'internal-redirect', uri: '/index.php' };
-  },
+  detectAutoMount: detectDrupalAutoMount,
 
-  detectAutoMount(dir) {
-    return detectDrupalAutoMount(dir);
-  },
+  autoLogin({ dispatch, url, username, password }) {
+    return submitLoginForm({
+      dispatch,
+      url,
+      path: '/user/login',
+      fallbackLocation: '/admin/content',
+      buildFields(html) {
+        const buildIdMatch =
+          html.match(/name=["']form_build_id["'][^>]*value=["']([^"']+)["']/i) ??
+          html.match(/value=["']([^"']+)["'][^>]*name=["']form_build_id["']/i);
 
-  async autoLogin({ dispatch, url, username, password }) {
-    const host = new URL(url).host;
-    const formGet = await dispatch({
-      url: '/user/login',
-      method: 'GET',
-      headers: { host },
-    });
-    const html = Buffer.from(formGet.body ?? []).toString('utf8');
-    const getCookies = extractSetCookies(formGet.headers);
-    const buildIdMatch =
-      html.match(/name=["']form_build_id["'][^>]*value=["']([^"']+)["']/i) ??
-      html.match(/value=["']([^"']+)["'][^>]*name=["']form_build_id["']/i);
-
-    const params = new URLSearchParams({
-      name: username,
-      pass: password,
-      form_id: 'user_login_form',
-      op: 'Log in',
-    });
-    if (buildIdMatch?.[1]) {
-      params.set('form_build_id', buildIdMatch[1]);
-    }
-
-    const postRes = await dispatch({
-      url: '/user/login',
-      method: 'POST',
-      headers: {
-        host,
-        'content-type': 'application/x-www-form-urlencoded',
-        ...(getCookies.length ? { cookie: toCookieHeader(getCookies) } : {}),
+        return {
+          name: username,
+          pass: password,
+          form_id: 'user_login_form',
+          op: 'Log in',
+          ...(buildIdMatch && { form_build_id: buildIdMatch[1] }),
+        };
       },
-      body: Buffer.from(params.toString(), 'utf8'),
     });
-
-    const postCookies = extractSetCookies(postRes.headers);
-    const location =
-      (Array.isArray(postRes.headers?.location) ? postRes.headers.location[0] : postRes.headers?.location) ??
-      '/admin/content';
-
-    return {
-      status: 302,
-      location,
-      cookies: [...getCookies, ...postCookies],
-    };
   },
 };
 

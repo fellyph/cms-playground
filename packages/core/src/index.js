@@ -45,7 +45,10 @@ export {
   parseMountSpec,
   phpSingleQuote,
   randomPassword,
+  routeToIndexPhp,
   runPhpCode,
+  runPhpWithData,
+  submitLoginForm,
   toCookieHeader,
   unpackZip,
 } from './runtime.js';

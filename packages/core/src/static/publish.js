@@ -48,8 +48,8 @@ export async function publishSite({ booted, adapter, dispatch, siteUrl, publishe
   const { files, manifest } = await exportStaticSite({
     dispatch,
     adapter,
-    version: booted.bundle?.version ?? booted.effectiveVersion,
-    phpVersion: booted.effectivePhp,
+    version: booted.version,
+    phpVersion: booted.phpVersion,
     siteUrl,
     baseUrl,
     seeds,

@@ -127,6 +127,21 @@ export async function runPhpCode(php, code) {
 }
 
 /**
+ * Runs a PHP snippet with `data` available as `$data`, so values never have to be escaped into PHP source.
+ */
+export async function runPhpWithData(php, data, code) {
+  php.writeFile('/tmp/cms-playground-data.json', JSON.stringify(data));
+  return await runPhpCode(
+    php,
+    `
+    $data = json_decode(file_get_contents('/tmp/cms-playground-data.json'), true);
+    unlink('/tmp/cms-playground-data.json');
+    ${code}
+    `
+  );
+}
+
+/**
  * Safely encodes a JS string as a PHP single-quoted string literal so `$`
  * characters cannot trigger PHP double-quoted variable interpolation.
  */
@@ -369,4 +384,45 @@ export function toCookieHeader(setCookies = []) {
     .map((line) => String(line).split(';', 1)[0].trim())
     .filter(Boolean)
     .join('; ');
+}
+
+/**
+ * `getFileNotFoundAction` for CMSs that route every URL without a matching file through index.php.
+ */
+export function routeToIndexPhp(relativePath) {
+  return relativePath.endsWith('.php')
+    ? { type: '404' }
+    : { type: 'internal-redirect', uri: '/index.php' };
+}
+
+/**
+ * Loads a CMS login form and submits it in the same session.
+ *
+ * @param {object} options
+ * @param {(html: string) => Record<string, string>} options.buildFields Form fields, given the login page HTML
+ * @param {string} options.fallbackLocation Where to go when the CMS answers without a redirect
+ * @returns {Promise<{ status: number, location: string, cookies: string[] }>}
+ */
+export async function submitLoginForm({ dispatch, url, path, buildFields, fallbackLocation }) {
+  const host = new URL(url).host;
+  const form = await dispatch({ url: path, method: 'GET', headers: { host } });
+  const formCookies = extractSetCookies(form.headers);
+  const fields = new URLSearchParams(buildFields(Buffer.from(form.body ?? []).toString('utf8')));
+
+  const result = await dispatch({
+    url: path,
+    method: 'POST',
+    headers: {
+      host,
+      'content-type': 'application/x-www-form-urlencoded',
+      ...(formCookies.length ? { cookie: toCookieHeader(formCookies) } : {}),
+    },
+    body: Buffer.from(fields.toString(), 'utf8'),
+  });
+
+  return {
+    status: 302,
+    location: [result.headers?.location].flat()[0] ?? fallbackLocation,
+    cookies: [...formCookies, ...extractSetCookies(result.headers)],
+  };
 }

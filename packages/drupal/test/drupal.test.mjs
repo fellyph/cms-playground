@@ -21,6 +21,10 @@ describe('@cms-playground/drupal', () => {
     assert.throws(() => drupalDownloadUrl('../evil'), /Invalid Drupal version/);
   });
 
+  it('requests the intl PHP extension', () => {
+    assert.ok(drupalAdapter.phpExtensions.includes('intl'));
+  });
+
   it('routes non-PHP paths to /index.php and missing .php files to 404', () => {
     assert.deepEqual(drupalAdapter.getFileNotFoundAction('/user/login'), {
       type: 'internal-redirect',

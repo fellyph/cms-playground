@@ -2,18 +2,19 @@
 // Reuses the pre-installed SQLite bundles published by joomla-projects/joomla-playground.
 
 import metadata from './metadata.js';
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, extname, join, resolve, sep } from 'node:path';
 import {
+  DEFAULT_CMS_STATE_PATHS,
   DEFAULT_FETCH_TIMEOUT_MS,
   DOCUMENT_ROOT,
-  extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
   phpSingleQuote,
   runPhpCode,
-  toCookieHeader,
+  runPhpWithData,
+  submitLoginForm,
+  writeFileAtomic,
 } from '@cms-playground/core';
 
 const DEFAULT_PLAYGROUND_URL = 'https://joomla-projects.github.io/joomla-playground/';
@@ -66,53 +67,94 @@ export function matchJoomlaVersion(requested, versionsManifest) {
   throw new Error(`Joomla ${requested} is not available. Available versions: ${available.join(', ')}`);
 }
 
+function joomlaBootstrapSnippet(documentRoot) {
+  return `
+    define('_JEXEC', 1);
+    define('JPATH_BASE', ${phpSingleQuote(documentRoot)} . '/administrator');
+    if (is_file(JPATH_BASE . '/defines.php')) {
+        include_once JPATH_BASE . '/defines.php';
+    }
+    if (!defined('_JDEFINES')) {
+        require_once JPATH_BASE . '/includes/defines.php';
+    }
+    require_once JPATH_BASE . '/includes/framework.php';
+  `;
+}
+
+/**
+ * Opens the site database as `$db` and reads `$dbprefix` from configuration.php.
+ */
+function joomlaDbSnippet(documentRoot) {
+  return `
+    $root = ${phpSingleQuote(documentRoot)};
+    $configFile = $root . '/configuration.php';
+    $dbFile = $root . '/data/joomla.sqlite';
+    if (!is_file($configFile)) {
+        throw new RuntimeException('configuration.php not found in Joomla site root');
+    }
+    if (!is_file($dbFile)) {
+        throw new RuntimeException('Joomla SQLite database not found at ' . $dbFile);
+    }
+    $dbprefix = 'jos_';
+    if (preg_match('/public\\s+\\$dbprefix\\s*=\\s*[\\x27\\"]([^\\x27\\"]+)[\\x27\\"]\\s*;/', file_get_contents($configFile), $m)) {
+        $dbprefix = $m[1];
+    }
+    if (!preg_match('/^[a-zA-Z0-9_]+$/', $dbprefix)) {
+        throw new RuntimeException('Invalid Joomla $dbprefix: ' . $dbprefix);
+    }
+    $db = new PDO('sqlite:' . $dbFile);
+    $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+  `;
+}
+
+async function setConfigValues(php, documentRoot, values) {
+  await runPhpWithData(
+    php,
+    values,
+    `
+    $file = ${phpSingleQuote(documentRoot)} . '/configuration.php';
+    if (!is_file($file)) {
+        throw new RuntimeException('configuration.php not found in Joomla site root');
+    }
+    $config = file_get_contents($file);
+    foreach ($data as $key => $value) {
+        if (!is_string($key) || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $key)) {
+            throw new RuntimeException('Invalid Joomla configuration key: ' . (string) $key);
+        }
+        $replacement = 'public $' . $key . ' = ' . var_export($value, true) . ';';
+        $config = preg_replace_callback(
+            '/public \\$' . preg_quote($key, '/') . ' = [^;]*;/',
+            fn () => $replacement,
+            $config
+        );
+    }
+    chmod($file, 0644);
+    file_put_contents($file, $config);
+    `
+  );
+}
+
+function siteUrlConfig(documentRoot, url) {
+  return {
+    live_site: url,
+    tmp_path: `${documentRoot}/tmp`,
+    log_path: `${documentRoot}/administrator/logs`,
+  };
+}
+
 const blueprintSteps = {
   async setGlobalConfig({ values }, context) {
-    context.php.writeFile('/tmp/joomla-config.json', JSON.stringify(values ?? {}));
-    await runPhpCode(
-      context.php,
-      `
-      $values = json_decode(file_get_contents('/tmp/joomla-config.json'), true);
-      unlink('/tmp/joomla-config.json');
-      $file = ${phpSingleQuote(context.documentRoot)} . '/configuration.php';
-      $config = file_get_contents($file);
-      foreach ($values as $key => $value) {
-          if (!is_string($key) || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $key)) {
-              throw new RuntimeException('Invalid Joomla configuration key: ' . (string) $key);
-          }
-          $replacement = 'public $' . $key . ' = ' . var_export($value, true) . ';';
-          $config = preg_replace_callback(
-              '/public \\$' . preg_quote($key, '/') . ' = [^;]*;/',
-              function () use ($replacement) {
-                  return $replacement;
-              },
-              $config
-          );
-      }
-      chmod($file, 0644);
-      file_put_contents($file, $config);
-      `
-    );
+    await setConfigValues(context.php, context.documentRoot, values ?? {});
   },
 
   async runSql({ sql }, context) {
-    context.php.writeFile('/tmp/joomla-step.sql', String(sql));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      { sql: String(sql) },
       `
-      define('_JEXEC', 1);
-      define('JPATH_BASE', ${phpSingleQuote(context.documentRoot)} . '/administrator');
-      if (is_file(JPATH_BASE . '/defines.php')) {
-          include_once JPATH_BASE . '/defines.php';
-      }
-      if (!defined('_JDEFINES')) {
-          require_once JPATH_BASE . '/includes/defines.php';
-      }
-      require_once JPATH_BASE . '/includes/framework.php';
+      ${joomlaBootstrapSnippet(context.documentRoot)}
       $db = \\Joomla\\CMS\\Factory::getContainer()->get(\\Joomla\\Database\\DatabaseInterface::class);
-      $sql = file_get_contents('/tmp/joomla-step.sql');
-      unlink('/tmp/joomla-step.sql');
-      foreach ($db->splitSql($sql) as $query) {
+      foreach ($db->splitSql($data['sql']) as $query) {
           $query = trim($query);
           if ($query !== '') {
               $db->setQuery($query)->execute();
@@ -155,34 +197,11 @@ const blueprintSteps = {
       fields: fields && typeof fields === 'object' && !Array.isArray(fields) ? fields : null,
     };
 
-    context.php.writeFile('/tmp/joomla-article.json', JSON.stringify(payload));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      payload,
       `
-      $data = json_decode(file_get_contents('/tmp/joomla-article.json'), true);
-      unlink('/tmp/joomla-article.json');
-
-      $root = ${phpSingleQuote(context.documentRoot)};
-      $configFile = $root . '/configuration.php';
-      $dbFile = $root . '/data/joomla.sqlite';
-      if (!is_file($configFile)) {
-          throw new RuntimeException('configuration.php not found in Joomla site root');
-      }
-      if (!is_file($dbFile)) {
-          throw new RuntimeException('Joomla SQLite database not found at ' . $dbFile);
-      }
-
-      $config = file_get_contents($configFile);
-      $dbprefix = 'jos_';
-      if (preg_match('/public\\s+\\$dbprefix\\s*=\\s*[\\x27\\"]([^\\x27\\"]+)[\\x27\\"]\\s*;/', $config, $m)) {
-          $dbprefix = $m[1];
-      }
-      if (!preg_match('/^[a-zA-Z0-9_]+$/', $dbprefix)) {
-          throw new RuntimeException('Invalid Joomla $dbprefix: ' . $dbprefix);
-      }
-
-      $db = new PDO('sqlite:' . $dbFile);
-      $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+      ${joomlaDbSnippet(context.documentRoot)}
 
       $catid = $data['catid'];
       if ($catid === null || $catid <= 0) {
@@ -340,23 +359,24 @@ const blueprintStepSchemas = Object.freeze({
 
 const VERSIONS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
-async function resolveVersionsManifest(baseUrl, cacheDir, requestedVersion) {
-  const cacheFile = join(cacheDir, 'versions.json');
-  let cached = null;
-
-  if (existsSync(cacheFile)) {
-    try {
-      const parsed = JSON.parse(readFileSync(cacheFile, 'utf8'));
-      if (parsed && parsed.baseUrl === baseUrl && parsed.versions && typeof parsed.versions === 'object') {
-        cached = parsed;
-      }
-    } catch {
-      // Ignore corrupt cache file and refetch.
+function readCachedVersions(baseUrl, cacheDir) {
+  try {
+    const parsed = JSON.parse(readFileSync(join(cacheDir, 'versions.json'), 'utf8'));
+    if (parsed?.baseUrl === baseUrl && parsed.versions && typeof parsed.versions === 'object') {
+      return {
+        versions: parsed.versions,
+        isFresh: Date.now() - Number(parsed.fetchedAt || 0) < VERSIONS_CACHE_TTL_MS,
+      };
     }
+  } catch {
+    // A missing or corrupt file means there is no cached manifest.
   }
+  return null;
+}
 
-  const isFresh = cached && Date.now() - Number(cached.fetchedAt || 0) < VERSIONS_CACHE_TTL_MS;
-  if (isFresh) {
+async function resolveVersionsManifest(baseUrl, cacheDir, requestedVersion) {
+  const cached = readCachedVersions(baseUrl, cacheDir);
+  if (cached?.isFresh) {
     try {
       matchJoomlaVersion(requestedVersion, cached.versions);
       return cached.versions;
@@ -378,10 +398,10 @@ async function resolveVersionsManifest(baseUrl, cacheDir, requestedVersion) {
 
     const versionsManifest = await versionsResponse.json();
     try {
-      mkdirSync(cacheDir, { recursive: true });
-      const tmp = `${cacheFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ baseUrl, fetchedAt: Date.now(), versions: versionsManifest }), 'utf8');
-      renameSync(tmp, cacheFile);
+      writeFileAtomic(
+        join(cacheDir, 'versions.json'),
+        JSON.stringify({ baseUrl, fetchedAt: Date.now(), versions: versionsManifest })
+      );
     } catch {
       // Best-effort cache write.
     }
@@ -396,7 +416,7 @@ async function resolveVersionsManifest(baseUrl, cacheDir, requestedVersion) {
 
 export const joomlaAdapter = {
   ...metadata,
-  statePaths: ['data', 'images', 'configuration.php'],
+  statePaths: DEFAULT_CMS_STATE_PATHS.joomla,
   staticExport: {
     exclude: ['/administrator', '/api', '/component/users', '/component/mailto', '/component/finder'],
   },
@@ -405,79 +425,43 @@ export const joomlaAdapter = {
 
   async resolvePreparedHint({ version, cacheDir }) {
     const baseUrl = playgroundBaseUrl();
-    const cacheFile = join(cacheDir, 'versions.json');
-    if (!existsSync(cacheFile)) {
+    const cached = readCachedVersions(baseUrl, cacheDir);
+    if (!cached?.isFresh) {
       return null;
     }
+
+    let resolvedVersion;
     try {
-      const parsed = JSON.parse(readFileSync(cacheFile, 'utf8'));
-      if (!parsed || parsed.baseUrl !== baseUrl || !parsed.versions || typeof parsed.versions !== 'object') {
-        return null;
-      }
-      if (Date.now() - Number(parsed.fetchedAt || 0) >= VERSIONS_CACHE_TTL_MS) {
-        return null;
-      }
-      const resolvedVersion = matchJoomlaVersion(version, parsed.versions);
-      const zipPath = join(cacheDir, resolvedVersion, 'site.zip');
-      const fingerprint = fingerprintFiles([zipPath]);
-      if (!fingerprint) {
-        return null;
-      }
-      return {
-        version: resolvedVersion,
-        fingerprint,
-        bundleMeta: {
-          version: resolvedVersion,
-          baseUrl,
-          mediaBaseUrl: new URL(`joomla/${resolvedVersion}/`, baseUrl).href,
-        },
-      };
+      resolvedVersion = matchJoomlaVersion(version, cached.versions);
     } catch {
       return null;
     }
+
+    const fingerprint = fingerprintFiles([join(cacheDir, resolvedVersion, 'site.zip')]);
+    if (!fingerprint) {
+      return null;
+    }
+    return {
+      version: resolvedVersion,
+      fingerprint,
+      bundleMeta: {
+        version: resolvedVersion,
+        baseUrl,
+        mediaBaseUrl: new URL(`joomla/${resolvedVersion}/`, baseUrl).href,
+      },
+    };
   },
 
-  async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
-    let config = null;
-    if (url !== preparedUrl) {
-      const configPath = `${documentRoot}/configuration.php`;
-      config = php.readFileAsText(configPath);
-      const updates = {
-        live_site: url,
-        tmp_path: `${documentRoot}/tmp`,
-        log_path: `${documentRoot}/administrator/logs`,
-      };
-      for (const [key, value] of Object.entries(updates)) {
-        const escaped = phpSingleQuote(value);
-        const re = new RegExp(`public \\$${key} = [^;]*;`);
-        config = config.replace(re, () => `public $${key} = ${escaped};`);
-      }
-      php.writeFile(configPath, config);
+  reconfigurePrepared({ php, documentRoot, url, preparedUrl }) {
+    if (url === preparedUrl) {
+      return;
     }
-
-    if (!preparedCredentials?.password && php.fileExists(`${documentRoot}/data/joomla.sqlite`)) {
-      if (config === null) {
-        config = php.readFileAsText(`${documentRoot}/configuration.php`);
-      }
-      const dbprefixMatch = config.match(/public\s+\$dbprefix\s*=\s*['"]([^'"]+)['"]\s*;/);
-      const dbprefix = dbprefixMatch ? dbprefixMatch[1] : 'jos_';
-      if (!/^[a-zA-Z0-9_]+$/.test(dbprefix)) {
-        throw new Error(`Invalid Joomla $dbprefix: ${dbprefix}`);
-      }
-      await runPhpCode(
-        php,
-        `
-        $db = new PDO('sqlite:' . ${phpSingleQuote(`${documentRoot}/data/joomla.sqlite`)});
-        $stmt = $db->prepare('UPDATE "' . ${phpSingleQuote(dbprefix)} . 'users" SET password = ? WHERE username = \\'admin\\'');
-        $stmt->execute([password_hash(${phpSingleQuote(password)}, PASSWORD_BCRYPT, ['cost' => 4])]);
-        `
-      );
+    const configPath = `${documentRoot}/configuration.php`;
+    let config = php.readFileAsText(configPath);
+    for (const [key, value] of Object.entries(siteUrlConfig(documentRoot, url))) {
+      config = config.replace(new RegExp(`public \\$${key} = [^;]*;`), () => `public $${key} = ${phpSingleQuote(value)};`);
     }
-
-    return {
-      username: preparedCredentials?.username ?? 'admin',
-      password: preparedCredentials?.password ?? password,
-    };
+    php.writeFile(configPath, config);
   },
 
   async resolveBundle({ version, cacheDir, log }) {
@@ -497,53 +481,19 @@ export const joomlaAdapter = {
   },
 
   async configure({ php, documentRoot, url, password, site }) {
-    php.writeFile('/tmp/cms-joomla-cfg.json', JSON.stringify({ url, password, root: documentRoot, resetPassword: !site }));
+    await setConfigValues(php, documentRoot, siteUrlConfig(documentRoot, url));
 
-    await runPhpCode(
-      php,
-      `
-      $cfg = json_decode(file_get_contents('/tmp/cms-joomla-cfg.json'), true);
-      unlink('/tmp/cms-joomla-cfg.json');
-
-      $file = $cfg['root'] . '/configuration.php';
-      if (!is_file($file)) {
-          throw new RuntimeException('configuration.php not found in Joomla site root');
-      }
-
-      $values = [
-          'live_site' => $cfg['url'],
-          'tmp_path'  => $cfg['root'] . '/tmp',
-          'log_path'  => $cfg['root'] . '/administrator/logs',
-      ];
-      $config = file_get_contents($file);
-      foreach ($values as $key => $value) {
-          $replacement = 'public $' . $key . ' = ' . var_export($value, true) . ';';
-          $config = preg_replace_callback(
-              '/public \\$' . preg_quote($key, '/') . ' = [^;]*;/',
-              function () use ($replacement) {
-                  return $replacement;
-              },
-              $config
-          );
-      }
-      chmod($file, 0644);
-      file_put_contents($file, $config);
-
-      $dbFile = $cfg['root'] . '/data/joomla.sqlite';
-      if ($cfg['resetPassword'] && is_file($dbFile)) {
-          $dbprefix = 'jos_';
-          if (preg_match('/public\\s+\\$dbprefix\\s*=\\s*[\\\'\\"]([^\\\'\\"]+)[\\\'\\"]\\s*;/', $config, $m)) {
-              $dbprefix = $m[1];
-          }
-          if (!preg_match('/^[a-zA-Z0-9_]+$/', $dbprefix)) {
-              throw new RuntimeException('Invalid Joomla $dbprefix: ' . $dbprefix);
-          }
-          $db = new PDO('sqlite:' . $dbFile);
-          $stmt = $db->prepare('UPDATE "' . $dbprefix . 'users" SET password = ? WHERE username = \\'admin\\'');
-          $stmt->execute([password_hash($cfg['password'], PASSWORD_DEFAULT)]);
-      }
-      `
-    );
+    if (!site && php.fileExists(`${documentRoot}/data/joomla.sqlite`)) {
+      await runPhpWithData(
+        php,
+        { password },
+        `
+        ${joomlaDbSnippet(documentRoot)}
+        $stmt = $db->prepare('UPDATE "' . $dbprefix . 'users" SET password = ? WHERE username = \\'admin\\'');
+        $stmt->execute([password_hash($data['password'], PASSWORD_DEFAULT)]);
+        `
+      );
+    }
 
     return { username: 'admin', password: site ? '(unchanged)' : password };
   },
@@ -614,20 +564,7 @@ export const joomlaAdapter = {
     }
 
     const body = new Uint8Array(await response.arrayBuffer());
-    mkdirSync(dirname(cachedFile), { recursive: true });
-    const tmpFile = `${cachedFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-
-    try {
-      writeFileSync(tmpFile, body);
-      renameSync(tmpFile, cachedFile);
-    } catch (error) {
-      try {
-        unlinkSync(tmpFile);
-      } catch {
-        // Ignore temp-file cleanup errors.
-      }
-      throw error;
-    }
+    writeFileAtomic(cachedFile, body);
 
     return {
       status: 200,
@@ -636,58 +573,30 @@ export const joomlaAdapter = {
     };
   },
 
-  detectAutoMount(dir) {
-    return detectJoomlaAutoMount(dir);
-  },
+  detectAutoMount: detectJoomlaAutoMount,
 
-  async autoLogin({ dispatch, url, username, password }) {
-    const host = new URL(url).host;
-    const formGet = await dispatch({
-      url: '/administrator/index.php',
-      method: 'GET',
-      headers: { host },
-    });
-    const html = Buffer.from(formGet.body ?? []).toString('utf8');
-    const getCookies = extractSetCookies(formGet.headers);
-    const tokenMatch =
-      html.match(/name=["']([a-f0-9]{32})["'][^>]*value=["']1["']/i) ??
-      html.match(/value=["']1["'][^>]*name=["']([a-f0-9]{32})["']/i);
-    const returnMatch = html.match(/name=["']return["'][^>]*value=["']([^"']*)["']/i);
+  autoLogin({ dispatch, url, username, password }) {
+    return submitLoginForm({
+      dispatch,
+      url,
+      path: '/administrator/index.php',
+      fallbackLocation: '/administrator/index.php',
+      buildFields(html) {
+        const tokenMatch =
+          html.match(/name=["']([a-f0-9]{32})["'][^>]*value=["']1["']/i) ??
+          html.match(/value=["']1["'][^>]*name=["']([a-f0-9]{32})["']/i);
+        const returnMatch = html.match(/name=["']return["'][^>]*value=["']([^"']*)["']/i);
 
-    const params = new URLSearchParams({
-      username,
-      passwd: password,
-      option: 'com_login',
-      task: 'login',
-    });
-    if (returnMatch?.[1]) {
-      params.set('return', returnMatch[1]);
-    }
-    if (tokenMatch?.[1]) {
-      params.set(tokenMatch[1], '1');
-    }
-
-    const postRes = await dispatch({
-      url: '/administrator/index.php',
-      method: 'POST',
-      headers: {
-        host,
-        'content-type': 'application/x-www-form-urlencoded',
-        ...(getCookies.length ? { cookie: toCookieHeader(getCookies) } : {}),
+        return {
+          username,
+          passwd: password,
+          option: 'com_login',
+          task: 'login',
+          ...(returnMatch?.[1] && { return: returnMatch[1] }),
+          ...(tokenMatch && { [tokenMatch[1]]: '1' }),
+        };
       },
-      body: Buffer.from(params.toString(), 'utf8'),
     });
-
-    const postCookies = extractSetCookies(postRes.headers);
-    const location =
-      (Array.isArray(postRes.headers?.location) ? postRes.headers.location[0] : postRes.headers?.location) ??
-      '/administrator/index.php';
-
-    return {
-      status: 302,
-      location,
-      cookies: [...getCookies, ...postCookies],
-    };
   },
 };
 
@@ -765,15 +674,7 @@ export function detectJoomlaAutoMount(dir) {
         await runPhpCode(
           php,
           `
-          define('_JEXEC', 1);
-          define('JPATH_BASE', ${phpSingleQuote(documentRoot)} . '/administrator');
-          if (is_file(JPATH_BASE . '/defines.php')) {
-              include_once JPATH_BASE . '/defines.php';
-          }
-          if (!defined('_JDEFINES')) {
-              require_once JPATH_BASE . '/includes/defines.php';
-          }
-          require_once JPATH_BASE . '/includes/framework.php';
+          ${joomlaBootstrapSnippet(documentRoot)}
 
           $container = \\Joomla\\CMS\\Factory::getContainer();
           $container->alias('session.web', 'session.web.administrator')
@@ -802,50 +703,36 @@ export function detectJoomlaAutoMount(dir) {
 
         // Ensure mounted templates are registered in #__extensions / #__template_styles
         // and activate site templates as the default frontend style (matching WP --auto-mount).
-        if (type === 'template') {
+        if (type === 'template' && php.fileExists(`${documentRoot}/data/joomla.sqlite`)) {
           await runPhpCode(
             php,
             `
-            $root = ${phpSingleQuote(documentRoot)};
+            ${joomlaDbSnippet(documentRoot)}
             $element = ${phpSingleQuote(element)};
             $clientId = ${clientId};
-            $dbFile = $root . '/data/joomla.sqlite';
-            if (!is_file($dbFile)) {
-                return;
-            }
-            $prefix = 'jos_';
-            $configFile = $root . '/configuration.php';
-            if (is_file($configFile)) {
-                $cfg = file_get_contents($configFile);
-                if (preg_match('/public\\s+\\$dbprefix\\s*=\\s*[\\x27"]([^\\x27"]+)[\\x27"]\\s*;/', $cfg, $m)) {
-                    $prefix = $m[1];
-                }
-            }
-            $db = new PDO('sqlite:' . $dbFile);
-            $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-            $stmt = $db->prepare("SELECT COUNT(*) FROM {$prefix}extensions WHERE type = 'template' AND element = ? AND client_id = ?");
+            $stmt = $db->prepare("SELECT COUNT(*) FROM {$dbprefix}extensions WHERE type = 'template' AND element = ? AND client_id = ?");
             $stmt->execute([$element, $clientId]);
             if ((int) $stmt->fetchColumn() === 0) {
                 $manifestCache = json_encode(['name' => $element, 'type' => 'template', 'version' => '1.0.0']);
                 $ins = $db->prepare(
-                    "INSERT INTO {$prefix}extensions (package_id, name, type, element, folder, client_id, enabled, access, protected, locked, manifest_cache, params, custom_data, checked_out, checked_out_time, ordering, state) VALUES (0, ?, 'template', ?, '', ?, 1, 1, 0, 0, ?, '{}', '', NULL, NULL, 0, 0)"
+                    "INSERT INTO {$dbprefix}extensions (package_id, name, type, element, folder, client_id, enabled, access, protected, locked, manifest_cache, params, custom_data, checked_out, checked_out_time, ordering, state) VALUES (0, ?, 'template', ?, '', ?, 1, 1, 0, 0, ?, '{}', '', NULL, NULL, 0, 0)"
                 );
                 $ins->execute([$element, $element, $clientId, $manifestCache]);
             }
 
-            $stmt = $db->prepare("SELECT COUNT(*) FROM {$prefix}template_styles WHERE template = ? AND client_id = ?");
+            $stmt = $db->prepare("SELECT COUNT(*) FROM {$dbprefix}template_styles WHERE template = ? AND client_id = ?");
             $stmt->execute([$element, $clientId]);
             if ((int) $stmt->fetchColumn() === 0) {
                 $ins = $db->prepare(
-                    "INSERT INTO {$prefix}template_styles (template, client_id, home, title, inheritable, parent, params) VALUES (?, ?, '0', ?, 0, '', '{}')"
+                    "INSERT INTO {$dbprefix}template_styles (template, client_id, home, title, inheritable, parent, params) VALUES (?, ?, '0', ?, 0, '', '{}')"
                 );
                 $ins->execute([$element, $clientId, $element . ' - Default']);
             }
 
             if ($clientId === 0) {
-                $db->exec("UPDATE {$prefix}template_styles SET home = '0' WHERE client_id = 0");
-                $upd = $db->prepare("UPDATE {$prefix}template_styles SET home = '1' WHERE client_id = 0 AND template = ?");
+                $db->exec("UPDATE {$dbprefix}template_styles SET home = '0' WHERE client_id = 0");
+                $upd = $db->prepare("UPDATE {$dbprefix}template_styles SET home = '1' WHERE client_id = 0 AND template = ?");
                 $upd->execute([$element]);
             }
             `

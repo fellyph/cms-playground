@@ -49,6 +49,11 @@ describe('@cms-playground/typo3', () => {
     assert.throws(() => typo3DownloadUrl('../evil'), /Invalid TYPO3 version/);
   });
 
+  it('requests the intl PHP extension and exposes the TYPO3 CLI entrypoint', () => {
+    assert.ok(typo3Adapter.phpExtensions.includes('intl'));
+    assert.equal(typo3Adapter.cliEntrypoint, 'typo3/sysext/core/bin/typo3');
+  });
+
   it('routes non-PHP paths to /index.php and missing .php files to 404', () => {
     assert.deepEqual(typo3Adapter.getFileNotFoundAction('/typo3'), {
       type: 'internal-redirect',

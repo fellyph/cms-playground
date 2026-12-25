@@ -6,12 +6,16 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
+  DEFAULT_CMS_STATE_PATHS,
   DOCUMENT_ROOT,
   extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
+  moveDirectoryContents,
   phpSingleQuote,
+  routeToIndexPhp,
   runPhpCode,
+  runPhpWithData,
   unpackZip,
 } from '@cms-playground/core';
 
@@ -42,18 +46,51 @@ export function wpDownloadUrl(version) {
   return `https://wordpress.org/wordpress-${resolved}.zip`;
 }
 
+async function activatePlugin(php, documentRoot, pluginPath) {
+  await runPhpCode(
+    php,
+    `
+    require_once ${phpSingleQuote(documentRoot)} . '/wp-load.php';
+    require_once ABSPATH . 'wp-admin/includes/plugin.php';
+    $result = activate_plugin(${phpSingleQuote(pluginPath)});
+    if (is_wp_error($result)) {
+        throw new RuntimeException($result->get_error_message());
+    }
+    `
+  );
+}
+
+/**
+ * Runs PHP with `$data` and the `$_SERVER` values WordPress reads to learn the site's own URL.
+ */
+async function runAsSiteRequest(php, data, code) {
+  await runPhpWithData(
+    php,
+    data,
+    `
+    $parts = parse_url($data['url']);
+    $host = $parts['host'] ?? '127.0.0.1';
+    $scheme = strtolower($parts['scheme'] ?? 'http');
+    $port = $parts['port'] ?? null;
+    $_SERVER['HTTP_HOST'] = $port !== null ? ($host . ':' . $port) : $host;
+    $_SERVER['REQUEST_URI'] = '/';
+    $_SERVER['SERVER_NAME'] = $host;
+    $_SERVER['SERVER_PORT'] = (string) ($port ?? ($scheme === 'https' ? 443 : 80));
+    ${code}
+    `
+  );
+}
+
 const blueprintSteps = {
   async defineWpConfigConsts({ consts }, context) {
-    context.php.writeFile('/tmp/wp-consts.json', JSON.stringify(consts ?? {}));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      consts ?? {},
       `
-      $consts = json_decode(file_get_contents('/tmp/wp-consts.json'), true);
-      unlink('/tmp/wp-consts.json');
       $file = ${phpSingleQuote(context.documentRoot)} . '/wp-config.php';
       $content = file_get_contents($file);
       $snippet = '';
-      foreach ($consts as $name => $value) {
+      foreach ($data as $name => $value) {
           $snippet .= "if (!defined(" . var_export($name, true) . ")) { define(" . var_export($name, true) . ", " . var_export($value, true) . "); }\\n";
       }
       $content = preg_replace_callback(
@@ -70,12 +107,10 @@ const blueprintSteps = {
   },
 
   async setSiteOption({ option, value }, context) {
-    context.php.writeFile('/tmp/wp-option.json', JSON.stringify({ option, value }));
-    await runPhpCode(
+    await runPhpWithData(
       context.php,
+      { option, value },
       `
-      $data = json_decode(file_get_contents('/tmp/wp-option.json'), true);
-      unlink('/tmp/wp-option.json');
       require_once ${phpSingleQuote(context.documentRoot)} . '/wp-load.php';
       update_option($data['option'], $data['value']);
       `
@@ -83,17 +118,7 @@ const blueprintSteps = {
   },
 
   async activatePlugin({ pluginPath }, context) {
-    await runPhpCode(
-      context.php,
-      `
-      require_once ${phpSingleQuote(context.documentRoot)} . '/wp-load.php';
-      require_once ABSPATH . 'wp-admin/includes/plugin.php';
-      $result = activate_plugin(${phpSingleQuote(pluginPath)});
-      if (is_wp_error($result)) {
-          throw new RuntimeException($result->get_error_message());
-      }
-      `
-    );
+    await activatePlugin(context.php, context.documentRoot, pluginPath);
   },
 };
 
@@ -131,7 +156,7 @@ function updateSiteUrl(php, documentRoot, url, preparedUrl) {
 
 export const wordpressAdapter = {
   ...metadata,
-  statePaths: ['wp-content/database', 'wp-content/uploads', 'wp-config.php'],
+  statePaths: DEFAULT_CMS_STATE_PATHS.wp,
   staticExport: {
     exclude: [
       '/wp-admin',
@@ -163,29 +188,8 @@ export const wordpressAdapter = {
     };
   },
 
-  async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
+  reconfigurePrepared({ php, documentRoot, url, preparedUrl }) {
     updateSiteUrl(php, documentRoot, url, preparedUrl);
-
-    if (!preparedCredentials?.password) {
-      const dbPath = `${documentRoot}/wp-content/database/.ht.sqlite`;
-      if (php.fileExists(dbPath)) {
-        await runPhpCode(
-          php,
-          `
-          $db = new PDO('sqlite:' . ${phpSingleQuote(dbPath)});
-          $stmt = $db->prepare("UPDATE wp_options SET option_value = ? WHERE option_name IN ('siteurl', 'home')");
-          $stmt->execute([${phpSingleQuote(url)}]);
-          $uStmt = $db->prepare("UPDATE wp_users SET user_pass = ? WHERE user_login = 'admin'");
-          $uStmt->execute([md5(${phpSingleQuote(password)})]);
-          `
-        );
-      }
-    }
-
-    return {
-      username: preparedCredentials?.username ?? 'admin',
-      password: preparedCredentials?.password ?? password,
-    };
   },
 
   async resolveBundle({ version, cacheDir, log }) {
@@ -215,38 +219,8 @@ export const wordpressAdapter = {
 
     // Move extracted /tmp/wp-extract/wordpress/* into documentRoot for fresh sites.
     if (!site && php.fileExists('/tmp/wp-extract/wordpress')) {
-      await runPhpCode(
-        php,
-        `
-        $src = '/tmp/wp-extract/wordpress';
-        $dst = ${phpSingleQuote(documentRoot)};
-        $it = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($src, RecursiveDirectoryIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::SELF_FIRST
-        );
-        foreach ($it as $item) {
-            $target = $dst . '/' . $it->getSubPathName();
-            if ($item->isDir()) {
-                @mkdir($target, 0777, true);
-            } else {
-                @mkdir(dirname($target), 0777, true);
-                rename($item->getPathname(), $target);
-            }
-        }
-        $rmIt = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator('/tmp/wp-extract', RecursiveDirectoryIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST
-        );
-        foreach ($rmIt as $item) {
-            if ($item->isDir()) {
-                @rmdir($item->getPathname());
-            } else {
-                @unlink($item->getPathname());
-            }
-        }
-        @rmdir('/tmp/wp-extract');
-        `
-      );
+      await moveDirectoryContents(php, '/tmp/wp-extract', documentRoot, { unwrapSingleDir: true });
+      php.rmdir('/tmp/wp-extract', { recursive: true });
     }
 
     // Install sqlite-database-integration plugin & wp-content/db.php drop-in.
@@ -310,45 +284,25 @@ require_once ABSPATH . 'wp-settings.php';
     // Run WordPress installer if not yet installed.
     if (!site) {
       log?.('Installing WordPress database...');
-      php.writeFile('/tmp/wp-install.json', JSON.stringify({ url, password, root: documentRoot }));
-      await runPhpCode(
+      await runAsSiteRequest(
         php,
+        { url, password, root: documentRoot },
         `
-        $cfg = json_decode(file_get_contents('/tmp/wp-install.json'), true);
-        unlink('/tmp/wp-install.json');
-        $parts = parse_url($cfg['url']);
-        $host = $parts['host'] ?? '127.0.0.1';
-        $scheme = strtolower($parts['scheme'] ?? 'http');
-        $port = $parts['port'] ?? null;
-        $_SERVER['HTTP_HOST'] = $port !== null ? ($host . ':' . $port) : $host;
-        $_SERVER['REQUEST_URI'] = '/';
-        $_SERVER['SERVER_NAME'] = $host;
-        $_SERVER['SERVER_PORT'] = (string) ($port ?? ($scheme === 'https' ? 443 : 80));
         define('WP_INSTALLING', true);
-        require_once $cfg['root'] . '/wp-load.php';
+        require_once $data['root'] . '/wp-load.php';
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         if (!is_blog_installed()) {
-            wp_install('WordPress Playground', 'admin', 'admin@example.com', true, '', $cfg['password']);
+            wp_install('WordPress Playground', 'admin', 'admin@example.com', true, '', $data['password']);
         }
         `
       );
 
       // Enable pretty permalinks so /wp-json/* REST endpoints and clean post URLs work out of the box.
-      php.writeFile('/tmp/wp-permalinks.json', JSON.stringify({ url, root: documentRoot }));
-      await runPhpCode(
+      await runAsSiteRequest(
         php,
+        { url, root: documentRoot },
         `
-        $cfg = json_decode(file_get_contents('/tmp/wp-permalinks.json'), true);
-        unlink('/tmp/wp-permalinks.json');
-        $parts = parse_url($cfg['url']);
-        $host = $parts['host'] ?? '127.0.0.1';
-        $scheme = strtolower($parts['scheme'] ?? 'http');
-        $port = $parts['port'] ?? null;
-        $_SERVER['HTTP_HOST'] = $port !== null ? ($host . ':' . $port) : $host;
-        $_SERVER['REQUEST_URI'] = '/';
-        $_SERVER['SERVER_NAME'] = $host;
-        $_SERVER['SERVER_PORT'] = (string) ($port ?? ($scheme === 'https' ? 443 : 80));
-        require_once $cfg['root'] . '/wp-load.php';
+        require_once $data['root'] . '/wp-load.php';
         global $wp_rewrite;
         if (function_exists('get_option') && isset($wp_rewrite) && is_object($wp_rewrite) && get_option('permalink_structure') === '') {
             $wp_rewrite->set_permalink_structure('/%postname%/');
@@ -361,17 +315,9 @@ require_once ABSPATH . 'wp-settings.php';
     return { username: 'admin', password: site ? '(unchanged)' : password };
   },
 
-  getFileNotFoundAction(relativePath) {
-    if (relativePath.endsWith('.php')) {
-      return { type: '404' };
-    }
+  getFileNotFoundAction: routeToIndexPhp,
 
-    return { type: 'internal-redirect', uri: '/index.php' };
-  },
-
-  detectAutoMount(dir) {
-    return detectWordPressAutoMount(dir);
-  },
+  detectAutoMount: detectWordPressAutoMount,
 
   async autoLogin({ dispatch, url, username, password }) {
     const host = new URL(url).host;
@@ -460,17 +406,7 @@ export function detectWordPressAutoMount(dir) {
         mounts: [{ hostPath: absDir, vfsPath: `${DOCUMENT_ROOT}/wp-content/plugins/${slug}` }],
         async postMount({ php, documentRoot, log }) {
           log?.(`Activating WordPress plugin "${pluginPath}"...`);
-          await runPhpCode(
-            php,
-            `
-            require_once ${phpSingleQuote(documentRoot)} . '/wp-load.php';
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
-            $result = activate_plugin(${phpSingleQuote(pluginPath)});
-            if (is_wp_error($result)) {
-                throw new RuntimeException($result->get_error_message());
-            }
-            `
-          );
+          await activatePlugin(php, documentRoot, pluginPath);
         },
       };
     }
