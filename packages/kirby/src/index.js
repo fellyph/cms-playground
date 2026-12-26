@@ -243,36 +243,42 @@ export const kirbyAdapter = {
   detectAutoMount: detectKirbyAutoMount,
 
   async autoLogin({ dispatch, url, username, password }) {
-    const host = new URL(url).host;
-    const formGet = await dispatch({
-      url: '/panel/login',
-      method: 'GET',
-      headers: { host },
-    });
-    const html = Buffer.from(formGet.body ?? []).toString('utf8');
-    const getCookies = extractSetCookies(formGet.headers);
-    const csrfMatch =
-      html.match(/"csrf"\s*:\s*"([^"]+)"/i) ??
-      html.match(/name=["']csrf["'][^>]*value=["']([^"']+)["']/i);
+    const { host } = new URL(url);
+    const cookies = new Map();
+    const send = async (request) => {
+      const response = await dispatch({
+        ...request,
+        headers: {
+          host,
+          ...request.headers,
+          ...(cookies.size > 0 && { cookie: toCookieHeader([...cookies.values()]) }),
+        },
+      });
+      for (const line of extractSetCookies(response.headers)) {
+        cookies.set(line.split('=', 1)[0].trim(), line);
+      }
+      return response;
+    };
 
-    const postRes = await dispatch({
+    // Kirby redirects after it publishes the Panel assets, and Kirby 6 also redirects to the login method.
+    let form = await send({ url: '/panel/login', method: 'GET' });
+    for (let redirects = 0; redirects < 5 && form.headers?.location; redirects += 1) {
+      const { pathname, search } = new URL([form.headers.location].flat()[0], url);
+      form = await send({ url: pathname + search, method: 'GET' });
+    }
+
+    const html = Buffer.from(form.body ?? []).toString('utf8');
+    const csrf = html.match(/"csrf"\s*:\s*"([^"]+)"/i) ?? html.match(/name=["']csrf["'][^>]*value=["']([^"']+)["']/i);
+
+    // If Kirby rejects the login, /panel shows the login form.
+    await send({
       url: '/api/auth/login',
       method: 'POST',
-      headers: {
-        host,
-        'content-type': 'application/json',
-        ...(csrfMatch?.[1] ? { 'x-csrf': csrfMatch[1] } : {}),
-        ...(getCookies.length ? { cookie: toCookieHeader(getCookies) } : {}),
-      },
-      body: Buffer.from(JSON.stringify({ email: username, password }), 'utf8'),
+      headers: { 'content-type': 'application/json', ...(csrf && { 'x-csrf': csrf[1] }) },
+      body: Buffer.from(JSON.stringify({ email: username, password, long: false }), 'utf8'),
     });
 
-    const postCookies = extractSetCookies(postRes.headers);
-    return {
-      status: 302,
-      location: '/panel',
-      cookies: [...getCookies, ...postCookies],
-    };
+    return { status: 302, location: '/panel', cookies: [...cookies.values()] };
   },
 };
 

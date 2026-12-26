@@ -95,6 +95,59 @@ describe('@cms-playground/kirby', () => {
     }
   });
 
+  it('follows the Panel redirects to the login form and signs in with the last session cookie', async () => {
+    const url = 'http://127.0.0.1:8790';
+    const methodPath = '/panel/login/method/password';
+    const redirect = (cookie) => ({
+      headers: { location: [`${url}${methodPath}`], ...(cookie && { 'set-cookie': [cookie] }) },
+    });
+    const replies = [
+      redirect('kirby_session=s1; Path=/'),
+      redirect(),
+      { headers: { 'set-cookie': ['kirby_session=s2; Path=/'] }, body: Buffer.from('{"csrf":"token"}') },
+      { headers: { 'set-cookie': ['kirby_session=s3; Path=/'] }, body: Buffer.from('{"status":"ok"}') },
+    ];
+    const requests = [];
+    const result = await kirbyAdapter.autoLogin({
+      url,
+      username: 'admin@example.com',
+      password: 'pw',
+      async dispatch(request) {
+        requests.push(request);
+        return replies.shift();
+      },
+    });
+
+    assert.deepEqual(
+      requests.map(({ method, url: path, headers }) => [method, path, headers.cookie]),
+      [
+        ['GET', '/panel/login', undefined],
+        ['GET', methodPath, 'kirby_session=s1'],
+        ['GET', methodPath, 'kirby_session=s1'],
+        ['POST', '/api/auth/login', 'kirby_session=s2'],
+      ]
+    );
+    assert.equal(requests.at(-1).headers['x-csrf'], 'token');
+    // Kirby 5 answers with an error when `long` is missing.
+    assert.deepEqual(JSON.parse(requests.at(-1).body), { email: 'admin@example.com', password: 'pw', long: false });
+    assert.deepEqual(result, { status: 302, location: '/panel', cookies: ['kirby_session=s3; Path=/'] });
+  });
+
+  it('stops following redirects when the login form never loads', async () => {
+    let gets = 0;
+    const result = await kirbyAdapter.autoLogin({
+      url: 'http://127.0.0.1:8790',
+      username: 'admin@example.com',
+      password: 'pw',
+      async dispatch({ method }) {
+        if (method === 'GET') gets += 1;
+        return { headers: method === 'GET' ? { location: ['/panel/login'] } : {} };
+      },
+    });
+    assert.equal(gets, 6);
+    assert.equal(result.location, '/panel');
+  });
+
   it('sets the given password on a prepared site only when it has no stored credentials', async () => {
     const php = await bootPhp();
     const documentRoot = '/var/www/html';
