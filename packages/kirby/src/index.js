@@ -10,6 +10,7 @@ import {
   extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
+  isLocalSiteUrl,
   moveDirectoryContents,
   phpSingleQuote,
   routeToIndexPhp,
@@ -96,7 +97,7 @@ const blueprintSteps = {
   },
 };
 
-async function updateSiteUrl(php, documentRoot, url, preparedUrl) {
+async function updateSiteUrl(php, documentRoot, url, { preparedUrl, onlyLocal = false } = {}) {
   const cleanUrl = url.replace(/\/+$/, '');
   const cleanPrepared = (preparedUrl ?? '').replace(/\/+$/, '');
 
@@ -105,7 +106,9 @@ async function updateSiteUrl(php, documentRoot, url, preparedUrl) {
     if (php.fileExists(configPath)) {
       const current = php.readFileAsText(configPath);
       const urlLit = phpSingleQuote(cleanUrl);
-      if (/'url'\s*=>\s*'[^']*'/.test(current)) {
+      const savedUrl = current.match(/'url'\s*=>\s*'([^']*)'/)?.[1];
+      if (onlyLocal && !isLocalSiteUrl(savedUrl)) return;
+      if (savedUrl !== undefined) {
         php.writeFile(configPath, current.replace(/'url'\s*=>\s*'[^']*'/, () => `'url' => ${urlLit}`));
       } else {
         await runPhpCode(
@@ -159,7 +162,7 @@ export const kirbyAdapter = {
   },
 
   async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
-    await updateSiteUrl(php, documentRoot, url, preparedUrl);
+    await updateSiteUrl(php, documentRoot, url, { preparedUrl });
 
     if (!preparedCredentials?.password) {
       await runPhpWithData(
@@ -194,8 +197,9 @@ export const kirbyAdapter = {
   },
 
   async configure({ php, documentRoot, url, password, site, remote, log }) {
-    if (site && remote) {
-      await updateSiteUrl(php, documentRoot, url);
+    if (site) {
+      // A local site can define its own URL. Replace only the one saved by a run on another port.
+      await updateSiteUrl(php, documentRoot, url, { onlyLocal: !remote });
     }
 
     if (!site && php.fileExists('/tmp/kirby-extract')) {
@@ -243,36 +247,42 @@ export const kirbyAdapter = {
   detectAutoMount: detectKirbyAutoMount,
 
   async autoLogin({ dispatch, url, username, password }) {
-    const host = new URL(url).host;
-    const formGet = await dispatch({
-      url: '/panel/login',
-      method: 'GET',
-      headers: { host },
-    });
-    const html = Buffer.from(formGet.body ?? []).toString('utf8');
-    const getCookies = extractSetCookies(formGet.headers);
-    const csrfMatch =
-      html.match(/"csrf"\s*:\s*"([^"]+)"/i) ??
-      html.match(/name=["']csrf["'][^>]*value=["']([^"']+)["']/i);
+    const { host } = new URL(url);
+    const cookies = new Map();
+    const send = async (request) => {
+      const response = await dispatch({
+        ...request,
+        headers: {
+          host,
+          ...request.headers,
+          ...(cookies.size > 0 && { cookie: toCookieHeader([...cookies.values()]) }),
+        },
+      });
+      for (const line of extractSetCookies(response.headers)) {
+        cookies.set(line.split('=', 1)[0].trim(), line);
+      }
+      return response;
+    };
 
-    const postRes = await dispatch({
+    // Kirby redirects after it publishes the Panel assets, and Kirby 6 also redirects to the login method.
+    let form = await send({ url: '/panel/login', method: 'GET' });
+    for (let redirects = 0; redirects < 5 && form.headers?.location; redirects += 1) {
+      const { pathname, search } = new URL([form.headers.location].flat()[0], url);
+      form = await send({ url: pathname + search, method: 'GET' });
+    }
+
+    const html = Buffer.from(form.body ?? []).toString('utf8');
+    const csrf = html.match(/"csrf"\s*:\s*"([^"]+)"/i) ?? html.match(/name=["']csrf["'][^>]*value=["']([^"']+)["']/i);
+
+    // If Kirby rejects the login, /panel shows the login form.
+    await send({
       url: '/api/auth/login',
       method: 'POST',
-      headers: {
-        host,
-        'content-type': 'application/json',
-        ...(csrfMatch?.[1] ? { 'x-csrf': csrfMatch[1] } : {}),
-        ...(getCookies.length ? { cookie: toCookieHeader(getCookies) } : {}),
-      },
-      body: Buffer.from(JSON.stringify({ email: username, password }), 'utf8'),
+      headers: { 'content-type': 'application/json', ...(csrf && { 'x-csrf': csrf[1] }) },
+      body: Buffer.from(JSON.stringify({ email: username, password, long: false }), 'utf8'),
     });
 
-    const postCookies = extractSetCookies(postRes.headers);
-    return {
-      status: 302,
-      location: '/panel',
-      cookies: [...getCookies, ...postCookies],
-    };
+    return { status: 302, location: '/panel', cookies: [...cookies.values()] };
   },
 };
 

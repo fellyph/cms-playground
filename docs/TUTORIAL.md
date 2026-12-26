@@ -36,7 +36,7 @@ Expected output:
 --wp         WordPress    PHP: 7.4, 8.0, 8.1, 8.2, 8.3, 8.4, 8.5 (default 8.4)
 --drupal     Drupal       PHP: 8.3, 8.4, 8.5 (default 8.4)
 --typo3      TYPO3        PHP: 8.2, 8.3, 8.4 (default 8.4)
---kirby      Kirby        PHP: 8.2, 8.3, 8.4, 8.5 (default 8.4)
+--kirby      Kirby        PHP: 8.3, 8.4, 8.5 (default 8.4)
 ```
 
 > **Tip:** You can also run the CLI directly from source with `node packages/cli/bin/cms-playground.mjs <command>` or via the workspace shortcuts (`npm run start:joomla`, `npm run start:wp`, `npm run start:drupal`, `npm run start:typo3`, `npm run start:kirby`).

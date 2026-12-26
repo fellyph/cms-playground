@@ -11,6 +11,7 @@ import {
   extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
+  isLocalSiteUrl,
   moveDirectoryContents,
   phpSingleQuote,
   routeToIndexPhp,
@@ -140,18 +141,20 @@ const blueprintStepSchemas = Object.freeze({
   }),
 });
 
-function updateSiteUrl(php, documentRoot, url, preparedUrl) {
-  if (url !== preparedUrl) {
-    const configPath = `${documentRoot}/wp-config.php`;
-    if (php.fileExists(configPath)) {
-      let wpConfig = php.readFileAsText(configPath);
-      const urlLit = phpSingleQuote(url);
-      wpConfig = wpConfig
-        .replace(/define\(\s*['"]WP_HOME['"]\s*,\s*[^)]+\);/, () => `define('WP_HOME', ${urlLit});`)
-        .replace(/define\(\s*['"]WP_SITEURL['"]\s*,\s*[^)]+\);/, () => `define('WP_SITEURL', ${urlLit});`);
-      php.writeFile(configPath, wpConfig);
-    }
+function updateSiteUrl(php, documentRoot, url, { onlyLocal = false } = {}) {
+  const configPath = `${documentRoot}/wp-config.php`;
+  if (!php.fileExists(configPath)) return;
+
+  const current = php.readFileAsText(configPath);
+  let updated = current;
+  for (const name of ['WP_HOME', 'WP_SITEURL']) {
+    updated = updated.replace(
+      new RegExp(`define\\(\\s*['"]${name}['"]\\s*,\\s*([^)]+)\\);`),
+      (line, value) =>
+        onlyLocal && !isLocalSiteUrl(value.trim().slice(1, -1)) ? line : `define('${name}', ${phpSingleQuote(url)});`
+    );
   }
+  if (updated !== current) php.writeFile(configPath, updated);
 }
 
 export const wordpressAdapter = {
@@ -189,7 +192,7 @@ export const wordpressAdapter = {
   },
 
   async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
-    updateSiteUrl(php, documentRoot, url, preparedUrl);
+    if (url !== preparedUrl) updateSiteUrl(php, documentRoot, url);
 
     if (!preparedCredentials?.password) {
       // Newer versions of the SQLite plugin keep the database in a directory with a random name.
@@ -236,8 +239,9 @@ export const wordpressAdapter = {
   },
 
   async configure({ php, documentRoot, url, password, site, remote, bundle, log }) {
-    if (site && remote) {
-      updateSiteUrl(php, documentRoot, url);
+    if (site) {
+      // A local site can define its own URL. Replace only the one saved by a run on another port.
+      updateSiteUrl(php, documentRoot, url, { onlyLocal: !remote });
     }
 
     // Move extracted /tmp/wp-extract/wordpress/* into documentRoot for fresh sites.

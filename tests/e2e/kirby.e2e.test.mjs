@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { checkRemoteRestore } from './remote-restore.mjs';
+import { checkSiteReopen } from './site-reopen.mjs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -13,6 +14,10 @@ describe('Kirby live E2E', () => {
     await checkRemoteRestore('kirby', {
       step: 'setSiteTitle', title: 'Saved headline',
     });
+  });
+
+  it('reopens a --site directory on another port', async () => {
+    await checkSiteReopen('kirby');
   });
 
   it('boots real Kirby Starterkit, serves frontend and /panel, and exits cleanly', async () => {
@@ -36,6 +41,28 @@ describe('Kirby live E2E', () => {
       assert.equal(exit.code, 0);
     }
   });
+
+  for (const version of ['latest', '5.6.4']) {
+    it(`signs in to the Panel through /__login on Kirby ${version}`, async () => {
+      const port = await getFreePort();
+      const server = await startCliServer([`--kirby=${version}`, '--login', `--port=${port}`], {
+        startupTimeoutMs: 180_000,
+      });
+
+      try {
+        const login = await fetch(`${server.url}/__login`, { redirect: 'manual' });
+        assert.equal(login.status, 302);
+        const cookie = login.headers.getSetCookie().map((line) => line.split(';')[0]).join('; ');
+
+        // Kirby redirects this page to the login form without a valid session.
+        const panel = await fetch(`${server.url}/panel/site`, { headers: { cookie }, redirect: 'manual' });
+        assert.equal(panel.status, 200, panel.headers.get('location') ?? undefined);
+      } finally {
+        const exit = await server.stop('SIGTERM');
+        assert.equal(exit.code, 0);
+      }
+    });
+  }
 
   it('applies a Kirby Blueprint (setSiteTitle + createPage) and serves the updated title', async () => {
     const tmp = createTempDir('e2e-kirby-live-bp-');

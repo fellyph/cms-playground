@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { checkRemoteRestore } from './remote-restore.mjs';
+import { checkSiteReopen } from './site-reopen.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -13,6 +14,10 @@ describe('WordPress live E2E', () => {
     await checkRemoteRestore('wp', {
       step: 'setSiteOption', option: 'blogname', value: 'Saved headline',
     });
+  });
+
+  it('reopens a --site directory on another port', async () => {
+    await checkSiteReopen('wp');
   });
 
   it('boots real WordPress on SQLite, serves frontend and /wp-login.php, and exits cleanly', async () => {

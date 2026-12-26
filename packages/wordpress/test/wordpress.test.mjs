@@ -223,6 +223,31 @@ describe('@cms-playground/wordpress', () => {
     }
   });
 
+  it('updates only local URLs in the wp-config.php of an existing site', async () => {
+    const php = await bootPhp();
+    const documentRoot = '/var/www/html';
+    const configPath = `${documentRoot}/wp-config.php`;
+    const config = (home, siteUrl) =>
+      `<?php\ndefine('WP_HOME', '${home}');\ndefine( "WP_SITEURL", "${siteUrl}" );\n`;
+    const configure = async (text) => {
+      php.writeFile(configPath, text);
+      await wordpressAdapter.configure({
+        php, documentRoot, url: 'http://127.0.0.1:8790', password: 'pw', site: '/tmp/site',
+      });
+      return php.readFileAsText(configPath);
+    };
+    try {
+      assert.equal(
+        await configure(config('http://127.0.0.1:9000', 'http://localhost:9000')),
+        "<?php\ndefine('WP_HOME', 'http://127.0.0.1:8790');\ndefine('WP_SITEURL', 'http://127.0.0.1:8790');\n"
+      );
+      const custom = config('https://example.com', 'https://example.com/wp');
+      assert.equal(await configure(custom), custom);
+    } finally {
+      php.exit();
+    }
+  });
+
   for (const dbFile of ['.ht.sqlite', '.ht.561cc6eb/.ht.sqlite']) {
     it(`sets the given password in ${dbFile} only when the prepared site has no stored credentials`, async () => {
       const php = await bootPhp();
