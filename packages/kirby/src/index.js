@@ -10,6 +10,7 @@ import {
   extractSetCookies,
   fetchCachedBytes,
   fingerprintFiles,
+  isLocalSiteUrl,
   moveDirectoryContents,
   phpSingleQuote,
   routeToIndexPhp,
@@ -96,7 +97,7 @@ const blueprintSteps = {
   },
 };
 
-async function updateSiteUrl(php, documentRoot, url, preparedUrl) {
+async function updateSiteUrl(php, documentRoot, url, { preparedUrl, onlyLocal = false } = {}) {
   const cleanUrl = url.replace(/\/+$/, '');
   const cleanPrepared = (preparedUrl ?? '').replace(/\/+$/, '');
 
@@ -105,7 +106,9 @@ async function updateSiteUrl(php, documentRoot, url, preparedUrl) {
     if (php.fileExists(configPath)) {
       const current = php.readFileAsText(configPath);
       const urlLit = phpSingleQuote(cleanUrl);
-      if (/'url'\s*=>\s*'[^']*'/.test(current)) {
+      const savedUrl = current.match(/'url'\s*=>\s*'([^']*)'/)?.[1];
+      if (onlyLocal && !isLocalSiteUrl(savedUrl)) return;
+      if (savedUrl !== undefined) {
         php.writeFile(configPath, current.replace(/'url'\s*=>\s*'[^']*'/, () => `'url' => ${urlLit}`));
       } else {
         await runPhpCode(
@@ -159,7 +162,7 @@ export const kirbyAdapter = {
   },
 
   async reconfigurePrepared({ php, documentRoot, url, preparedUrl, password, preparedCredentials }) {
-    await updateSiteUrl(php, documentRoot, url, preparedUrl);
+    await updateSiteUrl(php, documentRoot, url, { preparedUrl });
 
     if (!preparedCredentials?.password) {
       await runPhpWithData(
@@ -194,8 +197,9 @@ export const kirbyAdapter = {
   },
 
   async configure({ php, documentRoot, url, password, site, remote, log }) {
-    if (site && remote) {
-      await updateSiteUrl(php, documentRoot, url);
+    if (site) {
+      // A local site can define its own URL. Replace only the one saved by a run on another port.
+      await updateSiteUrl(php, documentRoot, url, { onlyLocal: !remote });
     }
 
     if (!site && php.fileExists('/tmp/kirby-extract')) {

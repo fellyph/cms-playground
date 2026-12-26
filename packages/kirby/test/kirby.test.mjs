@@ -148,6 +148,32 @@ describe('@cms-playground/kirby', () => {
     assert.equal(result.location, '/panel');
   });
 
+  it('updates only a local URL in the config of an existing site', async () => {
+    const php = await bootPhp();
+    const documentRoot = '/var/www/html';
+    const configPath = `${documentRoot}/site/config/config.php`;
+    const configure = async (config) => {
+      php.writeFile(configPath, config);
+      await kirbyAdapter.configure({ php, documentRoot, url: 'http://127.0.0.1:8790', password: 'pw', site: '/tmp/site' });
+      return php.readFileAsText(configPath);
+    };
+    try {
+      php.mkdir(`${documentRoot}/site/config`);
+      assert.equal(
+        await configure("<?php\nreturn ['url' => 'http://127.0.0.1:9000', 'debug' => true];\n"),
+        "<?php\nreturn ['url' => 'http://127.0.0.1:8790', 'debug' => true];\n"
+      );
+      for (const config of [
+        "<?php\nreturn ['url' => 'https://example.com'];\n",
+        "<?php\n// No URL here.\nreturn ['debug' => true];\n",
+      ]) {
+        assert.equal(await configure(config), config);
+      }
+    } finally {
+      php.exit();
+    }
+  });
+
   it('sets the given password on a prepared site only when it has no stored credentials', async () => {
     const php = await bootPhp();
     const documentRoot = '/var/www/html';

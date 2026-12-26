@@ -106,6 +106,8 @@ npx @cms-playground/cli start --joomla --site=./my-joomla-site --port=8790
 npx @cms-playground/cli start --joomla --site=./my-joomla-site --reset
 ```
 
+An empty directory needs `--reset`, which installs the CMS there. You can open the site on another port later. WordPress and Kirby save the site URL in `wp-config.php` and `site/config/config.php`. The CLI updates that URL when it is a local address with a port, such as `http://127.0.0.1:8790`, and leaves any other URL as it is.
+
 ### Manage the local bundle cache
 
 Inspect or clear cached CMS bundles and static assets under `~/.cache/cms-playground`:

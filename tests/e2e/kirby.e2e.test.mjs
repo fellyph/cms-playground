@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { checkRemoteRestore } from './remote-restore.mjs';
+import { checkSiteReopen } from './site-reopen.mjs';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -13,6 +14,10 @@ describe('Kirby live E2E', () => {
     await checkRemoteRestore('kirby', {
       step: 'setSiteTitle', title: 'Saved headline',
     });
+  });
+
+  it('reopens a --site directory on another port', async () => {
+    await checkSiteReopen('kirby');
   });
 
   it('boots real Kirby Starterkit, serves frontend and /panel, and exits cleanly', async () => {

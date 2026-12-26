@@ -39,6 +39,7 @@ export {
   bootPhp,
   createRequestQueue,
   extractSetCookies,
+  isLocalSiteUrl,
   mountDirectories,
   moveDirectoryContents,
   packZip,

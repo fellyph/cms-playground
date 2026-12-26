@@ -396,6 +396,13 @@ export function toCookieHeader(setCookies = []) {
 }
 
 /**
+ * Tells whether a URL has the form that a local run saves in a site's config, such as `http://127.0.0.1:8790`.
+ */
+export function isLocalSiteUrl(url) {
+  return /^http:\/\/(?:127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1\]):\d+\/?$/.test(url);
+}
+
+/**
  * `getFileNotFoundAction` for CMSs that route every URL without a matching file through index.php.
  */
 export function routeToIndexPhp(relativePath) {
