@@ -187,6 +187,8 @@ describe('@cms-playground/cli parseCliArgs', () => {
     assert.equal(wantsJsonOutput(['list', '--json'], {}), true);
     assert.equal(wantsJsonOutput(['cli', '--joomla', '--', '--json'], {}), false);
     assert.equal(wantsJsonOutput(['list'], { CI: '1' }), true);
+    assert.equal(wantsJsonOutput(['--cwd', 'project', 'mcp'], { CI: '1' }), false);
+    assert.equal(wantsJsonOutput(['--cwd', 'mcp', 'list', '--json'], {}), true);
   });
 });
 

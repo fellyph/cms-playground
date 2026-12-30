@@ -1170,6 +1170,115 @@ describe('CLI E2E: offline docs catalog', () => {
   });
 });
 
+describe('CLI E2E: read-only previews and status checks', () => {
+  function fixture(t) {
+    const { dir, cleanup } = createTempDir('cms-preview-');
+    t.after(cleanup);
+    const cache = join(dir, 'cache');
+    const run = (...args) => runCliProcess([...args, '--json'], {
+      cwd: dir,
+      env: { CMS_PLAYGROUND_CACHE_DIR: cache },
+    });
+    return { dir, cache, run };
+  }
+
+  function validationError(result, code = 'invalid_option') {
+    assert.equal(result.exitCode, 2, result.stderr || result.stdout);
+    assert.equal(result.stdout, '');
+    const { error } = JSON.parse(result.stderr);
+    assert.equal(error.code, code);
+    return error;
+  }
+
+  it('keeps cached bundles when cache clear receives --dry-run', async (t) => {
+    const { cache, run } = fixture(t);
+    mkdirSync(join(cache, 'wp'), { recursive: true });
+    const archive = join(cache, 'wp', 'site.zip');
+    writeFileSync(archive, 'cached');
+    const result = await run('cache', 'clear', '--wp', '--dry-run');
+    assert.equal(readFileSync(archive, 'utf8'), 'cached');
+    assert.match(validationError(result).suggestions.join(' '), /cache ls/);
+  });
+
+  it('rejects fetch --dry-run before --reset can clear a site', async (t) => {
+    const { dir, cache, run } = fixture(t);
+    const site = join(dir, 'site');
+    mkdirSync(site);
+    writeFileSync(join(site, '.cms-playground-site.json'), '{"cms":"kirby"}');
+    writeFileSync(join(site, 'content.txt'), 'saved');
+    // Keep even the failing path offline if a regression reaches bundle installation.
+    mkdirSync(join(cache, 'kirby'), { recursive: true });
+    writeFileSync(join(cache, 'kirby', 'kirby-starterkit-latest.zip'), 'unused');
+    const result = await run('fetch', '/', '--kirby', '--site=site', '--reset', '--dry-run', '--status');
+    assert.equal(readFileSync(join(site, 'content.txt'), 'utf8'), 'saved');
+    assert.match(validationError(result).message, /--dry-run/);
+  });
+
+  it('preserves local output and its manifest on publish-static --clean --dry-run', async (t) => {
+    const { dir, run } = fixture(t);
+    createMockWordPressSite(join(dir, 'site'));
+    writeFileSync(join(dir, 'site', 'index.php'), '<html><body>New export</body></html>');
+    const out = join(dir, 'dist');
+    mkdirSync(out);
+    writeFileSync(join(out, 'prior.html'), 'saved');
+    const manifest = JSON.stringify({ schemaVersion: 1, files: { 'prior.html': {} } });
+    const manifestPath = join(out, '.cms-playground-manifest.json');
+    writeFileSync(manifestPath, manifest);
+    const result = await run('publish-static', '--wp', '--site=site', '--clean', '--dry-run');
+    assert.equal(readFileSync(join(out, 'prior.html'), 'utf8'), 'saved');
+    assert.equal(readFileSync(manifestPath, 'utf8'), manifest);
+    assert.equal(existsSync(join(out, 'index.html')), false);
+    assert.match(validationError(result).message, /--dry-run/);
+  });
+
+  it('prevents a remote publish preview from resetting the local site', async (t) => {
+    const { dir, run } = fixture(t);
+    createMockWordPressSite(join(dir, 'site'));
+    // An invalid version also prevents a download or upload if the guard regresses.
+    const result = await run('publish-static', '--kirby=invalid', '--target=spacefast', '--site=site', '--reset', '--dry-run');
+    assert.ok(existsSync(join(dir, 'site', 'wp-config.php')));
+    assert.match(validationError(result).suggestions.join(' '), /--reset/);
+  });
+
+  it('rejects sync --status instead of pushing pending changes', async (t) => {
+    const { dir, run } = fixture(t);
+    const remote = join(dir, 'remote');
+    createMockWordPressSite(join(dir, 'site'));
+    const args = ['sync', '--wp', '--site=site', `--remote-mount=${pathToFileURL(remote).href}`];
+    const status = await run(...args, '--direction=status');
+    assert.equal(status.exitCode, 0, status.stderr);
+    assert.ok(JSON.parse(status.stdout).data.diff.added.includes('wp-config.php'));
+    assert.equal(existsSync(remote), false);
+    const result = await run(...args, '--status');
+    assert.equal(existsSync(remote), false);
+    assert.match(validationError(result).suggestions.join(' '), /--direction=status/);
+  });
+
+  it('requires a site for start --reset even in a dry run', async (t) => {
+    const { run } = fixture(t);
+    validationError(await run('start', '--wp', '--reset', '--dry-run'), 'missing_option');
+  });
+
+  it('validates Blueprint versions during start previews and honors explicit overrides', async (t) => {
+    const { dir, run } = fixture(t);
+    writeFileSync(join(dir, 'bp.json'), JSON.stringify({
+      preferredVersions: { kirby: '5.6.4', php: '7.4' }, steps: [],
+    }));
+    const args = ['start', '--kirby', '--blueprint=bp.json', '--dry-run'];
+    validationError(await run(...args), 'invalid_php_version');
+    const result = await run(...args, '--php=8.4');
+    assert.equal(result.exitCode, 0, result.stderr);
+    const { data } = JSON.parse(result.stdout);
+    assert.equal(data.phpVersion, '8.4');
+    assert.equal(data.version, '5.6.4');
+  });
+
+  it('returns a structured error when mcp is the docs query', async (t) => {
+    const { run } = fixture(t);
+    validationError(await run('docs', 'mcp', '--oops'));
+  });
+});
+
 describe('CLI E2E: doctor and --dry-run', () => {
   it('runs doctor preflight checks and supports start --auto-mount --dry-run offline', async () => {
     const tmp = createTempDir('e2e-doctor-');

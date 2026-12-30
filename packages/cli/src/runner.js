@@ -129,8 +129,11 @@ export function wantsJsonOutput(argv = [], env = process.env) {
   const dashDash = argv.indexOf('--');
   const mainArgs = dashDash === -1 ? argv : argv.slice(0, dashDash);
 
-  // `mcp` speaks JSON-RPC 2.0 on stdio, not CLI --json receipts.
-  if (mainArgs.includes('mcp')) {
+  // Only the mcp command speaks JSON-RPC. A docs query may also contain "mcp".
+  const command = mainArgs.find((arg, index) =>
+    !arg.startsWith('-') && mainArgs[index - 1] !== '--cwd'
+  );
+  if (command === 'mcp') {
     return false;
   }
 
@@ -588,6 +591,25 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     return EXIT_CODES.OK;
   }
 
+  // Never silently turn a preview or a status check into a write.
+  if (options.dryRun || options.status) {
+    const definition = findCommandHelp(buildCliMap(), command, subcommand);
+    if (definition && options.dryRun && !definition.flags.some((flag) => flag.name === '--dry-run')) {
+      throw invalidOption(
+        `--dry-run is unsupported for ${definition.id}. No changes were made.`,
+        command === 'cache'
+          ? 'Inspect cached bundles with cms-playground cache ls.'
+          : `Run cms-playground ${definition.id} --help.`
+      );
+    }
+    if (definition && options.status && !definition.flags.some((flag) => flag.name === '--status')) {
+      throw invalidOption(
+        `--status is unsupported for ${definition.id}. No changes were made.`,
+        command === 'sync' ? 'Use --direction=status to inspect changes.' : 'Use --status with fetch.'
+      );
+    }
+  }
+
   if (command === 'docs') {
     await ensureAllBuiltinAdapters();
     const { formatDocsText, loadDocsCatalog, queryDocs } = await import('./docs.js');
@@ -919,8 +941,9 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'start') {
     if (options.dryRun) {
-      const effectivePhp = String(effectivePhpOption ?? adapter.defaultPhp ?? '8.4');
-      assertSupportedPhp(adapter, effectivePhp);
+      if (options.reset && !resolvedSite) {
+        throw invalidOption('--reset requires --site=<dir>', 'Specify a dedicated site directory.', 'missing_option');
+      }
 
       let detectedAutoMount = null;
       if (resolvedAutoMount) {
@@ -944,9 +967,11 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
       }
 
       let blueprintSummary = null;
+      let preferredVersions;
       if (resolvedBlueprint) {
         const { loadBlueprint, validateBlueprintSteps } = await import('@cms-playground/core');
         const { blueprint } = await loadBlueprint(resolvedBlueprint);
+        preferredVersions = blueprint.preferredVersions;
         validateBlueprintSteps(blueprint, {
           adapterSteps: adapter.blueprintSteps ?? {},
           adapterStepSchemas: adapter.blueprintStepSchemas ?? {},
@@ -959,10 +984,12 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         };
       }
 
+      const effectivePhp = String(effectivePhpOption ?? preferredVersions?.php ?? adapter.defaultPhp ?? '8.4');
+      assertSupportedPhp(adapter, effectivePhp);
       const dryRunReceipt = {
         dryRun: true,
         cms: adapter.name,
-        version: resolvedCmsVersion ?? adapter.defaultVersion ?? null,
+        version: resolvedCmsVersion ?? preferredVersions?.[adapter.name] ?? adapter.defaultVersion ?? null,
         phpVersion: effectivePhp,
         port: effectivePortOption,
         host: effectiveHostOption,
@@ -1220,6 +1247,19 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
   }
 
   if (command === 'publish-static') {
+    // Even remote previews boot the site before the publisher sees --dry-run.
+    if (options.dryRun && options.reset) {
+      throw invalidOption(
+        'Cannot reset a site during a publish preview.',
+        'Remove --reset to preview the existing site.'
+      );
+    }
+    if (options.dryRun && publishOptions.target.toLowerCase() === 'local') {
+      throw invalidOption(
+        'Local static exports do not support --dry-run. No changes were made.',
+        'Use --dry-run with a remote publish target that supports previews.'
+      );
+    }
     const { publishStatic } = await import('@cms-playground/core/server');
     const outputDir = resolvedOutput
       ?? (typeof options.publishStatic === 'string'
