@@ -36,6 +36,7 @@ const BUILTIN_ADAPTER_LOADERS = {
   drupal: async () => (await import('@cms-playground/drupal')).drupalAdapter,
   typo3: async () => (await import('@cms-playground/typo3')).typo3Adapter,
   kirby: async () => (await import('@cms-playground/kirby')).kirbyAdapter,
+  laravel: async () => (await import('@cms-playground/laravel')).laravelAdapter,
 };
 
 export async function ensureBuiltinAdapter(name) {
@@ -519,6 +520,25 @@ function assertSupportedPhp(adapter, phpVersion, recovery) {
   });
 }
 
+// Match the runtime's version precedence without booting PHP.
+async function validateDryRun({ adapter, blueprintSource, version, phpVersion }, recovery) {
+  const { loadBlueprint, validateBlueprintSteps } = await import('@cms-playground/core');
+  const blueprint = blueprintSource ? (await loadBlueprint(blueprintSource)).blueprint : null;
+  const preferred = blueprint?.preferredVersions;
+  const effectiveVersion = version ?? preferred?.[adapter.name] ?? adapter.defaultVersion ?? null;
+  const effectivePhp = String(phpVersion ?? preferred?.php ?? adapter.defaultPhp ?? '8.4');
+  await adapter.validateVersion?.(effectiveVersion);
+  assertSupportedPhp(adapter, effectivePhp, recovery);
+  if (blueprint) {
+    validateBlueprintSteps(blueprint, {
+      adapterSteps: adapter.blueprintSteps ?? {},
+      adapterStepSchemas: adapter.blueprintStepSchemas ?? {},
+      source: blueprintSource,
+    });
+  }
+  return { effectiveVersion, effectivePhp, blueprint };
+}
+
 /**
  * Main CLI entrypoint.
  */
@@ -919,8 +939,14 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
   if (command === 'start') {
     if (options.dryRun) {
-      const effectivePhp = String(effectivePhpOption ?? adapter.defaultPhp ?? '8.4');
-      assertSupportedPhp(adapter, effectivePhp);
+      if (options.login && typeof adapter.autoLogin !== 'function') {
+        throw new PlaygroundError(`${adapter.label} adapter does not support --login auto-login`, {
+          code: 'unsupported_operation',
+          exitCode: EXIT_CODES.VALIDATION,
+          suggestions: ['Start without --login.'],
+        });
+      }
+      const { effectiveVersion, effectivePhp, blueprint } = await validateDryRun(siteOptions);
 
       let detectedAutoMount = null;
       if (resolvedAutoMount) {
@@ -933,36 +959,26 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         detectedAutoMount = await adapter.detectAutoMount(resolvedAutoMount);
         if (!detectedAutoMount) {
           throw new PlaygroundError(
-            `Could not detect a ${adapter.label} extension/plugin/theme in ${resolvedAutoMount}`,
+            `Could not detect a ${adapter.label} project, extension, plugin or theme in ${resolvedAutoMount}`,
             {
               code: 'auto_mount_not_found',
               exitCode: EXIT_CODES.NOT_FOUND,
-              suggestions: ['Pass --cwd=<project-dir> or --auto-mount=<dir> pointing to a valid extension/plugin/theme directory.'],
+              suggestions: ['Pass --cwd=<project-dir> or --auto-mount=<dir> pointing to a supported project directory.'],
             }
           );
         }
       }
 
-      let blueprintSummary = null;
-      if (resolvedBlueprint) {
-        const { loadBlueprint, validateBlueprintSteps } = await import('@cms-playground/core');
-        const { blueprint } = await loadBlueprint(resolvedBlueprint);
-        validateBlueprintSteps(blueprint, {
-          adapterSteps: adapter.blueprintSteps ?? {},
-          adapterStepSchemas: adapter.blueprintStepSchemas ?? {},
-          source: resolvedBlueprint,
-        });
-        blueprintSummary = {
-          source: resolvedBlueprint,
-          valid: true,
-          stepsCount: (blueprint.steps ?? []).length,
-        };
-      }
+      const blueprintSummary = blueprint ? {
+        source: resolvedBlueprint,
+        valid: true,
+        stepsCount: (blueprint.steps ?? []).length,
+      } : null;
 
       const dryRunReceipt = {
         dryRun: true,
         cms: adapter.name,
-        version: resolvedCmsVersion ?? adapter.defaultVersion ?? null,
+        version: effectiveVersion,
         phpVersion: effectivePhp,
         port: effectivePortOption,
         host: effectiveHostOption,
@@ -1118,25 +1134,10 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         });
       }
 
-      const { loadBlueprint, validateBlueprintSteps } = await import('@cms-playground/core');
-      const { blueprint } = await loadBlueprint(resolvedBlueprint);
-      const effectivePhp = String(
-        effectivePhpOption ?? blueprint?.preferredVersions?.php ?? adapter.defaultPhp ?? '8.4'
-      );
-      const effectiveVersion =
-        resolvedCmsVersion ?? blueprint?.preferredVersions?.[adapter.name] ?? adapter.defaultVersion ?? null;
-
-      assertSupportedPhp(
-        adapter,
-        effectivePhp,
+      const { effectiveVersion, effectivePhp, blueprint } = await validateDryRun(
+        siteOptions,
         `cms-playground run-blueprint --${adapter.name} --php=${adapter.defaultPhp ?? adapter.supportedPhp?.[0]} --blueprint=${options.blueprint}`
       );
-
-      validateBlueprintSteps(blueprint, {
-        adapterSteps: adapter.blueprintSteps ?? {},
-        adapterStepSchemas: adapter.blueprintStepSchemas ?? {},
-        source: resolvedBlueprint,
-      });
 
       const steps = (blueprint.steps ?? []).map((step, index) => ({ index, step: step.step }));
 

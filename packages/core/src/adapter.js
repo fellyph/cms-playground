@@ -14,9 +14,11 @@ const aliases = new Map();
  * @param {string[]} adapter.supportedPhp Supported PHP versions
  * @param {string[]} [adapter.phpExtensions] Additional PHP-WASM extensions to load for this CMS
  * @param {string} adapter.defaultVersion Default CMS version
- * @param {string} adapter.adminPath      Admin URL path (e.g. '/administrator/', '/wp-admin/')
+ * @param {string|null} adapter.adminPath Admin URL path, or null for applications without an admin account
+ * @param {string} [adapter.publicDir]    HTTP document root relative to the application root (e.g. 'public')
+ * @param {Function} [adapter.validateVersion] Throw on an unsupported version before a site reset
  * @param {Function} adapter.resolveBundle
- * @param {Function} adapter.configure
+ * @param {Function} adapter.configure    May return the installed application version in `version`
  * @param {Function} adapter.getFileNotFoundAction
  */
 export function registerAdapter(adapter) {

@@ -6,6 +6,8 @@
 
 ## Adapter Interface
 
+Set `publicDir` to a relative folder such as `public` when HTTP requests should only reach that directory. Blueprints, snapshots and native commands still use the application root. Set `adminPath: null` for applications without an admin account. An optional `validateVersion(version)` hook can reject unsupported versions before a reset. Return `version` from `configure` to report the installed framework version.
+
 ```js
 import { DOCUMENT_ROOT, registerAdapter } from '@cms-playground/core';
 
@@ -98,3 +100,4 @@ registerPublisher({
 - **Drupal** ([`packages/drupal/src/index.js`](../packages/drupal/src/index.js)): Official Drupal core zips, programmatic SQLite installation, `*.info.yml` module/theme `--auto-mount`, and Drupal blueprint steps.
 - **TYPO3** ([`packages/typo3/src/index.js`](../packages/typo3/src/index.js)): Official TYPO3 classic release zips, non-interactive SQLite setup via `SetupCommand`, `ext_emconf.php`/`composer.json` `--auto-mount`, and `typo3` CLI passthrough.
 - **Kirby** ([`packages/kirby/src/index.js`](../packages/kirby/src/index.js)): Official Kirby Starterkit (flat-file, zero DB), automatic Panel admin user creation, plugin/site/content `--auto-mount`, and Kirby blueprint steps.
+- [**Laravel**](../packages/laravel/src/index.js) installs dependencies with Composer in PHP-WASM, serves `public/`, and runs Artisan.

@@ -140,13 +140,13 @@ function renderAgentsBlock(detected) {
     );
   } else {
     lines.push(
-      'Use `@cms-playground/cli` to run Joomla, WordPress, Drupal, TYPO3, or Kirby locally in WebAssembly (`@php-wasm/node`) with zero server or database setup.',
+      'Use `@cms-playground/cli` to run Joomla, WordPress, Drupal, TYPO3, Kirby, or Laravel locally in WebAssembly (`@php-wasm/node`) with zero server or database setup.',
       '',
       '```bash',
       '# List registered CMS adapters and supported PHP versions',
       'npx @cms-playground/cli list --json',
       '',
-      '# Start a disposable local CMS instance (replace --joomla with --wp, --drupal, --typo3, or --kirby)',
+      '# Start a disposable local CMS instance (replace --joomla with --wp, --drupal, --typo3, --kirby, or --laravel)',
       'npx @cms-playground/cli start --joomla --auto-mount --port=0 --json',
       '',
       '# Inspect all commands, flags, adapters, and Blueprint step schemas',

@@ -61,6 +61,20 @@ describe('@cms-playground/cli parseCliArgs', () => {
     assert.equal(kirby.cmsVersion, null);
   });
 
+  it('forwards Artisan commands and options to the selected Laravel version', () => {
+    const parsed = parseCliArgs(['cli', '--laravel=13', '--', 'route:list', '--json']);
+    assert.equal(parsed.cms, 'laravel');
+    assert.equal(parsed.cmsVersion, '13');
+    assert.deepEqual(parsed.passthrough, ['route:list', '--json']);
+  });
+
+  it('rejects --login for Laravel even during a dry run', async () => {
+    await assert.rejects(
+      run(['start', '--laravel', '--dry-run', '--login'], { env: {} }),
+      { code: 'unsupported_operation', exitCode: EXIT_CODES.VALIDATION }
+    );
+  });
+
   it('parses cli passthrough arguments after --', () => {
     const parsed = parseCliArgs(['cli', '--joomla', '--site=./site', '--', 'user:list', '--format=json']);
 
@@ -208,6 +222,7 @@ describe('@cms-playground/cli run() command dispatch', () => {
       const { result, output } = await captureLogs(() => run(argv));
       assert.equal(result, 0);
       assert.match(output, /Usage:/);
+      assert.match(output, /--laravel.*CLI artisan/);
       assert.match(output, /\bstart\b/);
       assert.match(output, /\brun-blueprint\b/);
       assert.match(output, /\blist\b/);
@@ -448,7 +463,7 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
     }
   });
 
-  it('parses --login/--open, suppresses browser open in CI/agent mode, and implements adapter.autoLogin across all 5 CMSs', async () => {
+  it('parses --login/--open, suppresses browser open in CI/agent mode, and implements auto-login for adapters with admin panels', async () => {
     const parsed = parseCliArgs(['start', '--wp', '--login', '--open']);
     assert.equal(parsed.options.login, true);
     assert.equal(parsed.options.open, true);
@@ -485,7 +500,7 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
     assert.equal(interactive.opened, true);
     assert.deepEqual(spawned[0], { command: 'open', args: ['http://127.0.0.1:8790/__login'] });
 
-    // Verify all 5 CMS adapters extract CSRF/form tokens and cookies on autoLogin.
+    // Verify the adapters with admin panels extract CSRF/form tokens and cookies on autoLogin.
     const joomlaRes = await getAdapter('joomla').autoLogin({
       url: 'http://127.0.0.1:8790',
       username: 'admin',

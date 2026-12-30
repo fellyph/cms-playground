@@ -34,6 +34,95 @@ function createBaseAdapter(overrides = {}) {
 }
 
 describe('@cms-playground/core server lifecycle and error paths', () => {
+  for (const workers of [1, 2]) {
+    it(`sees files removed by native commands on the running site (workers=${workers})`, async (t) => {
+      const assets = mkdtempSync(join(tmpdir(), 'cms-pg-cli-assets-'));
+      t.after(() => rmSync(assets, { recursive: true, force: true }));
+      writeFileSync(join(assets, 'name.txt'), 'online');
+      const adapter = createBaseAdapter({
+        publicDir: 'public',
+        cliEntrypoint: 'artisan',
+        async configure({ php, documentRoot }) {
+          php.mkdir(`${documentRoot}/public`);
+          php.writeFile(`${documentRoot}/maintenance`, 'down');
+          php.writeFile(`${documentRoot}/public/index.php`, `<?php
+            echo file_exists(__DIR__.'/../maintenance') ? 'offline' : file_get_contents(__DIR__.'/assets/name.txt');`);
+          php.writeFile(`${documentRoot}/artisan`, '<?php unlink("maintenance");');
+        },
+      });
+      const instance = await startPlayground({
+        adapter, workers, listen: false, quiet: true,
+        mounts: [{ hostPath: assets, vfsPath: '/var/www/html/public/assets' }],
+      });
+      t.after(() => instance.close());
+      const read = async () => new TextDecoder().decode((await instance.dispatch({ url: '/' })).body);
+      assert.equal(await read(), 'offline');
+      assert.equal((await instance.runCli(['up'])).exitCode, 0);
+      assert.equal(await read(), 'online');
+    });
+
+    it(`serves only the public directory while keeping the application root for CLI and Blueprints (workers=${workers})`, async (t) => {
+      const dir = mkdtempSync(join(tmpdir(), 'cms-pg-web-root-'));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const blueprintSource = join(dir, 'blueprint.json');
+      writeFileSync(blueprintSource, JSON.stringify({
+        steps: [
+          { step: 'writeFile', path: 'private.txt', data: 'private' },
+          { step: 'writeFile', path: 'public/asset.txt', data: 'asset' },
+        ],
+      }));
+      const adapter = createBaseAdapter({
+        publicDir: 'public',
+        adminPath: null,
+        cliEntrypoint: 'artisan',
+        async configure({ php, documentRoot }) {
+          php.mkdir(`${documentRoot}/public`);
+          php.writeFile(`${documentRoot}/public/index.php`, '<?php echo $_SERVER["DOCUMENT_ROOT"].$_SERVER["REQUEST_URI"];');
+          php.writeFile(`${documentRoot}/public/.htaccess`, 'private');
+          php.symlink('../private.txt', `${documentRoot}/public/link.txt`);
+          php.writeFile(`${documentRoot}/artisan`, '<?php echo file_get_contents("private.txt");');
+          return { version: '13.1.0' };
+        },
+        getFileNotFoundAction(path) {
+          return path === '/route' ? { type: 'internal-redirect', uri: '/index.php' } : { type: '404' };
+        },
+      });
+      const instance = await startPlayground({ adapter, workers, listen: false, quiet: true, blueprintSource });
+      t.after(() => instance.close());
+      const read = async (url) => new TextDecoder().decode((await instance.dispatch({ url })).body);
+      assert.equal(await read('/'), '/var/www/html/public/');
+      assert.equal(await read('/route?ok=1'), '/var/www/html/public/route?ok=1');
+      assert.equal(await read('/asset.txt'), 'asset');
+      for (const url of ['/private.txt', '/artisan', '/public/asset.txt', '/%252e%252e%252fprivate.txt', '/.htaccess', '/link.txt']) {
+        assert.equal((await instance.dispatch({ url })).status, 404, url);
+      }
+      const cli = await instance.runCli();
+      assert.equal(cli.stdout, 'private');
+      assert.equal(cli.version, '13.1.0');
+      assert.equal(instance.version, '13.1.0');
+      assert.equal(instance.landingUrl, `${instance.url}/`);
+      assert.equal(instance.adminUrl, null);
+      assert.equal(instance.username, null);
+      assert.equal(instance.password, null);
+    });
+  }
+
+  it('checks the adapter version and public directory before clearing a persistent site', async (t) => {
+    const site = mkdtempSync(join(tmpdir(), 'cms-pg-reset-checks-'));
+    t.after(() => rmSync(site, { recursive: true, force: true }));
+    writeFileSync(join(site, 'index.php'), 'preserve');
+    const options = { site, reset: true, listen: false, quiet: true };
+    const adapter = createBaseAdapter({
+      validateVersion(version) { throw new Error(`Invalid version ${version}`); },
+    });
+    await assert.rejects(startPlayground({ ...options, adapter, version: 'invalid' }), /Invalid version invalid/);
+    for (const publicDir of ['../private', '/tmp', '.', 'public\\..']) {
+      await assert.rejects(startPlayground({ ...options, adapter: createBaseAdapter({ publicDir }) }),
+        (error) => error.code === 'invalid_path');
+    }
+    assert.equal(readFileSync(join(site, 'index.php'), 'utf8'), 'preserve');
+  });
+
   it('validates required inputs and error paths in startPlayground, runBlueprintHeadless, buildSnapshot, and runCmsCli', async () => {
     await assert.rejects(() => startPlayground({ port: 0, quiet: true }), /A CMS adapter is required/);
 

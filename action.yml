@@ -1,5 +1,5 @@
 name: 'CMS Playground'
-description: 'Boot Joomla, WordPress, Drupal, TYPO3, or Kirby in WebAssembly (@php-wasm/node) for CI testing'
+description: 'Boot Joomla, WordPress, Drupal, TYPO3, Kirby, or Laravel in WebAssembly (@php-wasm/node) for CI testing'
 author: 'fellyph'
 
 branding:
@@ -8,10 +8,10 @@ branding:
 
 inputs:
   cms:
-    description: 'CMS adapter name or alias (joomla, wp, wordpress, drupal, typo3, kirby)'
+    description: 'CMS adapter name or alias (joomla, wp, wordpress, drupal, typo3, kirby, laravel)'
     required: true
   version:
-    description: 'CMS version to run (defaults to adapter latest)'
+    description: 'CMS version to run (uses the adapter default when omitted)'
     required: false
     default: ''
   php:
@@ -68,13 +68,13 @@ outputs:
     description: 'HTTP URL of the running Playground site (start mode)'
     value: ${{ steps.run.outputs.url }}
   admin-url:
-    description: 'Admin URL of the running Playground site (start mode)'
+    description: 'Admin URL if available (start mode)'
     value: ${{ steps.run.outputs.admin-url }}
   username:
-    description: 'Admin username (start mode)'
+    description: 'Admin username if available (start mode)'
     value: ${{ steps.run.outputs.username }}
   password:
-    description: 'Admin password (start mode)'
+    description: 'Admin password if available (start mode)'
     value: ${{ steps.run.outputs.password }}
   pid:
     description: 'Background server PID when running in start mode'
@@ -208,8 +208,8 @@ runs:
           const d = JSON.parse(process.argv[1]).data;
           const out = process.env.GITHUB_OUTPUT;
           fs.appendFileSync(out, 'url=' + d.url + '\n');
-          fs.appendFileSync(out, 'admin-url=' + d.adminUrl + '\n');
-          fs.appendFileSync(out, 'username=' + d.username + '\n');
-          fs.appendFileSync(out, 'password=' + d.password + '\n');
+          fs.appendFileSync(out, 'admin-url=' + (d.adminUrl ?? '') + '\n');
+          fs.appendFileSync(out, 'username=' + (d.username ?? '') + '\n');
+          fs.appendFileSync(out, 'password=' + (d.password ?? '') + '\n');
           fs.appendFileSync(out, 'pid=' + process.argv[2] + '\n');
         " "${RECEIPT}" "${BG_PID}"

@@ -48,6 +48,11 @@ describe('Reusable GitHub Action (action.yml)', () => {
     assert.match(content, /--mount-before-install=/);
   });
 
+  it('supports Laravel in the action and exercises the adapter in CI', () => {
+    assert.match(readFileSync(ACTION_PATH, 'utf8'), /CMS adapter name or alias .*laravel/);
+    assert.match(readFileSync(CI_PATH, 'utf8'), /cms: \[.*laravel.*\]/);
+  });
+
   it('includes an offline action-self-test job in .github/workflows/ci.yml', () => {
     const ci = readFileSync(CI_PATH, 'utf8');
     assert.match(ci, /^\s{2}action-self-test:/m);

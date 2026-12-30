@@ -12,6 +12,28 @@ export const DOCUMENT_ROOT = '/var/www/html';
 let phpWasmPromise = null;
 let processIds = null;
 
+// PHP-WASM decodes both the original and the rewritten URL. Check the fully
+// decoded path before it joins that path to a restricted HTTP root.
+function isPublicRequest(php, root, url) {
+  try {
+    const original = decodeURIComponent(new URL(url, 'http://localhost').pathname);
+    const path = decodeURIComponent(original.split(/[?#]/, 1)[0]);
+    if (/[\\\x00-\x1f]/.test(path) || path.split('/').some((part) => part.startsWith('.') && part !== '.well-known')) {
+      return false;
+    }
+    let file = root + path;
+    if (!php.fileExists(file)) return true;
+    if (php.isDir(file)) {
+      const index = ['index.php', 'index.html'].find((name) => php.isFile(`${file}/${name}`));
+      if (index) file += `/${index}`;
+    }
+    const target = php.realpath(file);
+    return target === root || target.startsWith(root + '/');
+  } catch {
+    return false;
+  }
+}
+
 export function loadPhpWasm() {
   if (!phpWasmPromise) {
     try {
@@ -27,6 +49,15 @@ export function loadPhpWasm() {
       return {
         PHP: universal.PHP,
         PHPRequestHandler: universal.PHPRequestHandler,
+        SiteRequestHandler: class extends universal.PHPRequestHandler {
+          async requestStreamed(request) {
+            if (this.documentRoot !== DOCUMENT_ROOT &&
+                !isPublicRequest(await this.getPrimaryPhp(), this.documentRoot, request.url)) {
+              return universal.StreamedPHPResponse.forHttpCode(404);
+            }
+            return super.requestStreamed(request);
+          }
+        },
         createNodeFsMountHandler: node.createNodeFsMountHandler,
         loadNodeRuntime: node.loadNodeRuntime,
       };
@@ -297,6 +328,23 @@ export async function moveDirectoryContents(php, srcDir, dstDir = DOCUMENT_ROOT,
     }
     `
   );
+}
+
+// Native commands run in a separate interpreter. NODEFS caches directory
+// entries even after that interpreter deletes a file (e.g. artisan up).
+// Remounting the root drops those entries and detaches its nested mounts.
+export async function mountSiteDirectory(php, hostPath, root = DOCUMENT_ROOT) {
+  const { createNodeFsMountHandler } = await loadPhpWasm();
+  const handler = createNodeFsMountHandler(hostPath);
+  let unmount = await php.mount(root, handler);
+
+  return async (mounts) => {
+    php.chdir('/');
+    await unmount();
+    unmount = await php.mount(root, handler);
+    php.chdir(root);
+    await mountDirectories(php, mounts.filter(({ vfsPath }) => vfsPath.startsWith(root + '/')));
+  };
 }
 
 /**
