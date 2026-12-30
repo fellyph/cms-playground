@@ -16,4 +16,6 @@ npx @cms-playground/cli docs
 
 The first run downloads and prepares the CMS in `~/.cache/cms-playground`. Subsequent boots reuse the prepared copy-on-write cache. Press Ctrl+C to stop a running server.
 
+Use `--help` for examples or `start --help` for startup options. In a terminal, `--help --all` and `list --all` expand the compact views. Piped output keeps the full reference.
+
 [Full CLI options, Blueprints, project config, and GitHub Action docs](https://github.com/fellyph/cms-playground/blob/main/docs/GETTING-STARTED.md)

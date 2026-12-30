@@ -341,17 +341,19 @@ export function parseCliArgs(argv, { env = process.env, cwd = process.cwd() } = 
       }
 
       switch (key) {
-        case 'port':
-          options.port = Number(nextValue());
+        case 'port': {
+          const rawPort = nextValue();
+          options.port = Number(rawPort);
           options.portExplicit = true;
           if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
             throw invalidOption(
-              `Invalid port: ${options.port}`,
+              `Invalid port: ${JSON.stringify(rawPort)}`,
               'Specify an integer port between 0 and 65535 (use 0 for an ephemeral port).',
               'invalid_port'
             );
           }
           break;
+        }
         case 'host':
           options.host = nextValue();
           options.hostExplicit = true;
@@ -582,7 +584,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         commands: cliMap.commands.map((c) => c.id),
       });
     } else {
-      console.log(HELP_TEXT);
+      console.log(ui.isTTY && !options.all ? renderGlobalHelp(cliMap, { compact: true }) : HELP_TEXT);
     }
 
     return EXIT_CODES.OK;
@@ -635,7 +637,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
         adapters: adapters.map(describeAdapter),
       });
     } else {
-      console.log(ui.renderList(adapters));
+      console.log(ui.renderList(adapters, { compact: ui.isTTY && !options.all }));
     }
 
     return EXIT_CODES.OK;
@@ -1066,6 +1068,7 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
           instance,
           durationMs,
           siteDir: resolvedSite,
+          loginRequested: options.login,
           remoteMount: instance.remoteMount,
           syncUrl: instance.syncUrl,
         })
@@ -1075,7 +1078,8 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
     if (options.open) {
       const { openInBrowser } = await import('./open-browser.js');
-      openInBrowser(instance.loginUrl ?? instance.url, {
+      const url = options.login ? (instance.loginUrl ?? instance.adminUrl) : instance.url;
+      openInBrowser(url, {
         env,
         agentMode: options.agentMode,
         json: options.json,
@@ -1307,7 +1311,10 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
 
     const { syncRemoteSite } = await import('@cms-playground/core/server');
     const started = performance.now();
-    printHeader(`Syncing (${options.direction})`);
+    const checking = options.direction === 'status';
+    const preview = checking || options.dryRun;
+    const label = checking ? 'Local status' : `Preview ${options.direction}`;
+    printHeader(preview ? label : `Syncing (${options.direction})`);
     const reporter = ui.createProgressReporter();
     const result = await withProgress(reporter, () =>
       syncRemoteSite({
@@ -1329,10 +1336,16 @@ export async function run(argv = process.argv.slice(2), { env = process.env, cwd
     if (options.json) {
       emitJson(result);
     } else if (!options.quiet) {
-      const drySuffix = options.dryRun ? ' (dry run)' : '';
-      const summary = `Sync ${options.direction} completed for ${result.location.formatted}${drySuffix}.`;
+      const action = preview ? label : `Sync ${options.direction} completed`;
+      const summary = `${action} for ${result.location.formatted}.`;
       console.log(`${ui.palette.green(summary)} ${ui.palette.dim(`(${ui.formatDuration(durationMs)})`)}`);
-      console.log(`  ${ui.palette.dim('Status:')} ${result.status}`);
+      if (preview && result.diff) {
+        const { added, modified, deleted } = result.diff;
+        console.log(`  ${added.length} added, ${modified.length} modified, ${deleted.length} deleted`);
+      } else {
+        console.log(`  ${ui.palette.dim('Status:')} ${result.status}`);
+      }
+      if (preview) console.log('  No files written.');
     }
 
     return EXIT_CODES.OK;

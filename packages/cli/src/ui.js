@@ -348,6 +348,7 @@ export function renderStartBanner({
   instance,
   durationMs = null,
   siteDir = null,
+  loginRequested = false,
   remoteMount = null,
   syncUrl = null,
   color = false,
@@ -414,6 +415,8 @@ export function renderStartBanner({
     lines.push(
       `  ${palette.dim('Auto-login:')} ${palette.underline(palette.cyan(instance.loginUrl))}`
     );
+  } else if (loginRequested) {
+    lines.push('  Auto-login unavailable. Sign in at the Admin URL with your existing password.');
   }
 
   if (brand.hints.length > 0) {
@@ -429,9 +432,22 @@ export function renderStartBanner({
   return lines.join('\n');
 }
 
-export function renderList(adapters, { color = false } = {}) {
+export function renderList(adapters, { color = false, compact = false } = {}) {
   const palette = createPalette(color);
   const sections = [palette.bold('Available CMS Playgrounds')];
+
+  if (compact) {
+    const row = (flag, label, version, php, style = (text) => text) =>
+      `  ${style(flag.padEnd(10))} ${label.padEnd(11)} ${version.padEnd(10)} ${php}`;
+    sections.push('', palette.dim(row('Flag', 'CMS', 'Version', 'PHP')));
+    for (const adapter of adapters) {
+      const flag = `--${adapter.name}`;
+      const version = String(adapter.defaultVersion ?? 'latest');
+      sections.push(row(flag, adapter.label, version, adapter.defaultPhp ?? '-', palette.cyan));
+    }
+    sections.push('', '  cms-playground start --wp', '  cms-playground list --all  # Show details');
+    return sections.join('\n');
+  }
 
   for (const adapter of adapters) {
     const brand = getCmsBrand(adapter);
@@ -594,7 +610,13 @@ export function createProgressReporter({
     }
     const frame = SPINNER_FRAMES[frameIdx % SPINNER_FRAMES.length];
     frameIdx += 1;
-    stream.write(`\r\x1b[2K  ${palette.cyan(frame)} ${activeMessage}`);
+    // Reserve four columns for the spinner and one to avoid wrapping before the next erase.
+    const width = (stream.columns || 80) - 5;
+    if (width < 3) return;
+    const visible = activeMessage.length > width
+      ? `${activeMessage.slice(0, width - 3)}...`
+      : activeMessage;
+    stream.write(`\r\x1b[2K  ${palette.cyan(frame)} ${visible}`);
   };
 
   const finishActive = (ok) => {
@@ -619,6 +641,11 @@ export function createProgressReporter({
       }
 
       finishActive(true);
+      // Paths with wide characters or control sequences have unpredictable display widths.
+      if (!/^[ -~]+$/.test(text)) {
+        stream.write(`  ${text}\n`);
+        return;
+      }
       activeMessage = text;
       startedAt = performance.now();
       frameIdx = 0;
@@ -706,7 +733,7 @@ export function createUi({
     formatBytes,
     renderStartBanner: (opts) => renderStartBanner({ ...opts, color }),
     renderCmsHeader: (opts) => renderCmsHeader({ ...opts, color }),
-    renderList: (adapters) => renderList(adapters, { color }),
+    renderList: (adapters, opts = {}) => renderList(adapters, { ...opts, color }),
     renderCacheList: (summary, opts = {}) => renderCacheList(summary, { ...opts, color }),
     renderCacheClear: (result, opts = {}) => renderCacheClear(result, { ...opts, color }),
     formatError: (classified) => formatError(classified, { color }),
@@ -714,7 +741,7 @@ export function createUi({
       createProgressReporter({
         stream,
         color,
-        isTTY,
+        isTTY: isTTY && env?.TERM !== 'dumb',
         quiet,
         verbosity,
         ...overrides,

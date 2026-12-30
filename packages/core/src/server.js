@@ -1031,12 +1031,13 @@ export async function startPlayground({
       }
     };
 
+    const canAutoLogin = autoLogin && Boolean(password) && password !== '(unchanged)';
     const handleLogin = async (request, response, started) => {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return sendMethodNotAllowed(response, 'GET, HEAD');
       }
 
-      if (!password || password === '(unchanged)') {
+      if (!canAutoLogin) {
         return sendText(
           response,
           400,
@@ -1235,7 +1236,7 @@ export async function startPlayground({
       port: boundPort,
       adminUrl: `${boundUrl}${adapter.adminPath ?? '/'}`,
       landingUrl: `${boundUrl}${landingPage}`,
-      loginUrl: autoLogin ? `${boundUrl}/__login` : null,
+      loginUrl: canAutoLogin ? `${boundUrl}/__login` : null,
       publishUrl: publishConfig ? `${boundUrl}/__publish` : null,
       publishOutputDir: publishConfig ? resolve(publishConfig.outputDir) : null,
       syncUrl: booted.remoteSession ? `${boundUrl}/__sync` : null,

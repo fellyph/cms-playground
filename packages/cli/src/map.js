@@ -244,9 +244,12 @@ export function buildCliMap() {
     },
     {
       id: 'list',
-      usage: 'cms-playground list [--json]',
+      usage: 'cms-playground list [--all] [--json]',
       description: 'Show registered CMS adapters and supported PHP versions',
-      flags: [...GLOBAL_FLAGS],
+      flags: [
+        { name: '--all', value: null, description: 'Include aliases, PHP versions, and admin paths' },
+        ...GLOBAL_FLAGS,
+      ],
     },
     {
       id: 'map',
@@ -416,14 +419,51 @@ export function renderCommandHelp(cmdDef) {
   return lines.join('\n');
 }
 
+function renderCompactHelp(commands, cmsFlags) {
+  const groups = [
+    ['Run', ['start', 'fetch', 'cli', 'run-blueprint']],
+    ['Export', ['build-snapshot', 'publish-static']],
+    ['Manage', ['sync', 'cache', 'doctor']],
+    ['Explore', ['list', 'docs', 'map']],
+    ['Agents', ['setup agent', 'agents init', 'mcp']],
+  ];
+  const available = new Set(commands.map((cmd) => cmd.id));
+  const rows = [];
+  for (const [label, ids] of groups) {
+    const names = ids.filter((id) => available.delete(id));
+    if (names.length) rows.push(`  ${label.padEnd(9)}${names.join(', ')}`);
+  }
+  if (available.size) rows.push(`  Other    ${[...available].join(', ')}`);
+  return [
+    'CMS Playground',
+    'Usage: cms-playground <command> [options]',
+    '',
+    'Start a site or check a page',
+    '  cms-playground start --wp --open',
+    '  cms-playground fetch / --wp --summary',
+    '',
+    'Choose one CMS',
+    `  ${cmsFlags.map((flag) => flag.name).join(' ')}`,
+    '',
+    ...rows,
+    '',
+    'Options for one command',
+    '  cms-playground start --help',
+    'Full reference',
+    '  cms-playground --help --all',
+  ].join('\n');
+}
+
 /**
  * Renders global CLI help derived directly from the shared map catalog.
  */
-export function renderGlobalHelp(cliMap = buildCliMap()) {
+export function renderGlobalHelp(cliMap = buildCliMap(), { compact = false } = {}) {
   const commands = cliMap.commands ?? [];
   const cmsFlags = buildCmsSelectionFlags(
     (cliMap.adapters ?? []).length > 0 ? cliMap.adapters : builtinAdapters
   );
+  if (compact) return renderCompactHelp(commands, cmsFlags);
+
   const cmsFlagNames = new Set(cmsFlags.map((f) => f.name));
 
   const uniqueOptions = new Map();
@@ -439,6 +479,12 @@ export function renderGlobalHelp(cliMap = buildCliMap()) {
   }
 
   const cmdIdWidth = Math.max(16, ...commands.map((c) => c.id.length + 2));
+  if (uniqueOptions.has('--all')) {
+    uniqueOptions.set('--all', {
+      ...uniqueOptions.get('--all'),
+      description: 'Show full details for --help, list, or docs',
+    });
+  }
 
   const lines = [
     '@cms-playground/cli — Run PHP CMSs locally in WebAssembly with zero setup',

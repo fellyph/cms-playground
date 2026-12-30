@@ -33,7 +33,10 @@ Run the CLI from this checkout with `node packages/cli/bin/cms-playground.mjs li
 
 ```bash
 npx @cms-playground/cli list
+npx @cms-playground/cli list --all
 ```
+
+In a terminal, `list` shows the CMS flag, default version and default PHP version for each adapter. Use `list --all` for supported PHP versions, aliases and admin paths. Run `--help` for quick examples, `start --help` for startup options or `--help --all` for the full reference. Piped help and list output retain the full details.
 
 ### Start a disposable Joomla site
 
@@ -47,7 +50,9 @@ When startup finishes, the CLI prints:
 - **Site URL** (e.g. `http://127.0.0.1:8790/`)
 - **Admin URL** (`http://127.0.0.1:8790/administrator/`)
 - **Generated Super User credentials** (`admin` / `<random password>`)
-- **Auto-login URL** (`http://127.0.0.1:8790/__login`, when `--login` is passed; `--open` launches it in your default browser outside CI/agent mode)
+- **Auto-login URL** when you pass `--login` and the CLI knows the password
+
+With `--login --open`, the CLI opens the auto-login URL or, if a saved site needs your existing password, the admin sign-in page. Browser launch is disabled in JSON and agent modes.
 
 ### Start a disposable WordPress site
 

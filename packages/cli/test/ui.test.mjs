@@ -163,6 +163,14 @@ describe('@cms-playground/cli UI banners, list, cache, and error renderers', () 
     assert.ok(plain.includes('Auto-login: http://127.0.0.1:8790/__login'));
     assert.ok(plain.includes('Tip: Fresh TYPO3 installs return 404'));
 
+    const reopened = renderStartBanner({
+      adapter,
+      instance: { ...instance, password: '(unchanged)', loginUrl: null },
+      loginRequested: true,
+    });
+    assert.doesNotMatch(reopened, /\/__login/);
+    assert.match(reopened, /Sign in at the Admin URL/);
+
     const colored = renderStartBanner({
       adapter,
       instance,
@@ -328,6 +336,27 @@ describe('@cms-playground/cli createProgressReporter', () => {
       assert.equal(out.includes('\r'), false, 'Non-TTY/debug mode must not use carriage returns');
       assert.equal(out, 'Booting PHP 8.4...\nMounting 1 directory...\nGET / 200 15 ms\n');
     }
+  });
+
+  it('keeps animated frames on one row and preserves the full completed path', () => {
+    const message = 'Mounting local site /projects/example-with-a-long-directory-name/test-site...';
+    const stream = createMockStream(true);
+    stream.columns = 48;
+    const reporter = createUi({ env: {}, stream }).createProgressReporter();
+    reporter.log(message);
+    const frame = stripAnsi(stream.output()).replace(/^\r/, '');
+    reporter.stop();
+    assert.match(frame, /Mounting local site/);
+    assert.ok(frame.length < stream.columns, frame);
+    assert.ok(stripAnsi(stream.output()).includes(message));
+  });
+
+  it('writes plain progress lines on a dumb terminal', () => {
+    const stream = createMockStream(true);
+    const reporter = createUi({ env: { TERM: 'dumb' }, stream }).createProgressReporter();
+    reporter.log('Booting...');
+    reporter.stop();
+    assert.equal(stream.output(), 'Booting...\n');
   });
 
   it('animates in-place in TTY mode and clears its interval cleanly on stop/fail', () => {
