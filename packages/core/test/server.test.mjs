@@ -107,6 +107,28 @@ describe('@cms-playground/core server lifecycle and error paths', () => {
     });
   }
 
+  it('rejects Windows separators in resolved public symlinks on every platform', async (t) => {
+    const adapter = createBaseAdapter({
+      publicDir: 'public',
+      async configure({ php, documentRoot }) {
+        const root = `${documentRoot}/public`;
+        php.mkdir(root);
+        // MEMFS treats backslashes literally, reproducing the path PHP-WASM
+        // returns when NODEFS reads a Windows link to the parent directory.
+        const target = '..\\private.txt';
+        php.writeFile(`${root}/${target}`, 'private');
+        php.symlink(target, `${root}/link.txt`);
+        php.writeFile(`${root}/asset.txt`, 'public');
+        php.symlink('asset.txt', `${root}/safe.txt`);
+      },
+    });
+    const instance = await startPlayground({ adapter, listen: false, quiet: true });
+    t.after(() => instance.close());
+    const asset = await instance.dispatch({ url: '/safe.txt' });
+    assert.equal(new TextDecoder().decode(asset.body), 'public');
+    assert.equal((await instance.dispatch({ url: '/link.txt' })).status, 404);
+  });
+
   it('checks the adapter version and public directory before clearing a persistent site', async (t) => {
     const site = mkdtempSync(join(tmpdir(), 'cms-pg-reset-checks-'));
     t.after(() => rmSync(site, { recursive: true, force: true }));

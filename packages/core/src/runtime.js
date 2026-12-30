@@ -28,6 +28,9 @@ function isPublicRequest(php, root, url) {
       if (index) file += `/${index}`;
     }
     const target = php.realpath(file);
+    // NODEFS can return Windows symlink targets with backslashes that the
+    // virtual filesystem treats as literal characters instead of separators.
+    if (target.includes('\\')) return false;
     return target === root || target.startsWith(root + '/');
   } catch {
     return false;
