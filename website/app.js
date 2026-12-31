@@ -1,5 +1,5 @@
 import adapters from "./adapters.js";
-import { buildCommand, COMMAND_OUTPUT_DEFAULTS, DEFAULT_CLI_ARGS, versionFlags } from "./builder.js";
+import { buildCommand, COMMAND_OUTPUT_DEFAULTS, DEFAULT_CLI_ARGS, defaultFetchPath, versionFlags } from "./builder.js";
 
 // Feature-detect native Popover API and load polyfill only when missing.
 if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
@@ -272,6 +272,9 @@ const CMS_PRESETS = Object.freeze({
       },
     ],
   }),
+  laravel: Object.freeze({
+    blueprintSteps: [{ step: "runArtisan", command: "migrate:status" }],
+  }),
 });
 
 const builderForm = document.getElementById("builder-form");
@@ -290,6 +293,7 @@ const outputPathInput = document.getElementById("output-path-input");
 
 let userEditedOutputPath = false;
 const argsByCms = new Map();
+const fetchPathsByCms = new Map();
 let previousCommand = "start";
 let previousCms;
 
@@ -310,6 +314,12 @@ function setBuilderNote(command, adapter) {
 
   if (command === "cli") {
     builderNote.textContent = `Run ${adapter.label} commands through ${adapter.cliEntrypoint}.`;
+    return;
+  }
+
+  if (adapter === adapters.laravel && command === "start") {
+    builderNote.textContent =
+      "Laravel serves files from public/. Open / for the homepage or /up for the health check. Uncheck --auto-mount for a fresh app.";
     return;
   }
 
@@ -353,6 +363,10 @@ function generateBuilderOutput() {
     }));
     fields.php.value = adapter.supportedPhp.includes(selected) ? selected : adapter.defaultPhp;
     fields.cmsVersion.value = adapter.defaultVersion;
+    fields.cmsVersion.closest(".field").hidden = cms === "laravel";
+    fields.laravelVersion.closest(".field").hidden = cms !== "laravel";
+    if (previousCms) fetchPathsByCms.set(previousCms, fields.fetchPath.value);
+    fields.fetchPath.value = fetchPathsByCms.get(cms) ?? defaultFetchPath(cms);
     cliArgsInput.value = argsByCms.get(cms) ?? DEFAULT_CLI_ARGS[cms] ?? "";
     previousCms = cms;
   }
@@ -361,7 +375,7 @@ function generateBuilderOutput() {
   if (selectedCommand !== previousCommand && !userEditedOutputPath && COMMAND_OUTPUT_DEFAULTS[selectedCommand]) {
     outputPathInput.value = COMMAND_OUTPUT_DEFAULTS[selectedCommand];
   }
-  const cmsVersion = fields.cmsVersion.value.trim();
+  const cmsVersion = cms === "laravel" ? fields.laravelVersion.value : fields.cmsVersion.value.trim();
   const { command, php, cliCommand, promptText } = buildCommand({
     cms, cmsVersion, command: selectedCommand, php: fields.php.value,
     port: fields.port.value.trim(), fetchPath: fields.fetchPath.value.trim() || "/",
@@ -398,7 +412,7 @@ function generateBuilderOutput() {
       php,
       [cms]: cmsVersion || adapter.defaultVersion,
     },
-    landingPage: adapter.adminPath,
+    landingPage: adapter.adminPath ?? "/",
     steps: CMS_PRESETS[cms].blueprintSteps,
   };
 
@@ -464,17 +478,18 @@ outputTabs.forEach((tab, index) => {
    ========================================================================== */
 
 const drupalFlags = versionFlags("drupal");
+const laravelFlags = versionFlags("laravel");
 const AGENT_RULES = {
   agents: {
     filename: "AGENTS.md",
     content: `# Local CMS Verification with @cms-playground
 
-Use \`@cms-playground\` to verify Joomla, WordPress, Drupal, TYPO3, and Kirby projects in a local PHP-WASM sandbox (Node.js 24.18+, no local PHP or MySQL required).
+Use \`@cms-playground\` to verify Joomla, WordPress, Drupal, TYPO3, Kirby, and Laravel projects in a local PHP-WASM sandbox (Node.js 24.18+, no local PHP or MySQL required).
 
 ## Standard Workflows
 - **Start and auto-mount current project (JSON receipt on ephemeral port):**
   \`npx @cms-playground/cli start --joomla --auto-mount --port=0 --json\`
-  (Replace \`--joomla\` with \`--wp\`, \`${drupalFlags}\`, \`--typo3\`, or \`--kirby\`.)
+  (Replace \`--joomla\` with \`--wp\`, \`${drupalFlags}\`, \`--typo3\`, \`--kirby\`, or \`${laravelFlags}\`.)
 - **Verify a route in one shot without leaving a server running:**
   \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\`
 - **Run a headless Blueprint (CI / smoke tests):**
@@ -485,6 +500,7 @@ Use \`@cms-playground\` to verify Joomla, WordPress, Drupal, TYPO3, and Kirby pr
 - **Run native CMS CLI without local PHP:**
   \`npx @cms-playground/cli cli --joomla -- user:list\`
   \`npx @cms-playground/cli cli --typo3 -- cache:flush\`
+  \`npx @cms-playground/cli cli ${laravelFlags} -- route:list\`
 
 ## Agent Rules
 1. Pass \`--json\` or set \`CMS_PLAYGROUND_AGENT=1\` for machine-readable \`{ data }\` / \`{ error }\` receipts.
@@ -495,7 +511,7 @@ Use \`@cms-playground\` to verify Joomla, WordPress, Drupal, TYPO3, and Kirby pr
     filename: "CLAUDE.md",
     content: `# Claude Code — @cms-playground Guide
 
-When testing Joomla, WordPress, Drupal, TYPO3, or Kirby code in this repository, use \`npx @cms-playground/cli\` or the \`cms-playground\` MCP server instead of asking for Docker or local PHP.
+When testing Joomla, WordPress, Drupal, TYPO3, Kirby, or Laravel code in this repository, use \`npx @cms-playground/cli\` or the \`cms-playground\` MCP server instead of asking for Docker or local PHP.
 
 ## Setup
 - Install the bundled skill and MCP server: \`npx @cms-playground/cli setup agent --agent claude-code --project --yes\`
@@ -507,16 +523,17 @@ When testing Joomla, WordPress, Drupal, TYPO3, or Kirby code in this repository,
 - Headless Blueprint: \`npx @cms-playground/cli run-blueprint ${drupalFlags} --blueprint=./blueprint.json --json\`
 - Static export: \`npx @cms-playground/cli publish-static --kirby --output=./dist --clean --fail-on-error\`
 - Native CLI: \`npx @cms-playground/cli cli --typo3 -- cache:flush\`
+- \`npx @cms-playground/cli cli ${laravelFlags} -- route:list\` to list Laravel routes with Artisan
 
 ## Verification Checklist
-- Confirm \`--auto-mount\` detects your extension, plugin, module, or theme.
+- Confirm \`--auto-mount\` detects your application, extension, plugin, module, or theme.
 - Check \`fetch\` output or MCP \`fetch_page\` / \`read_php_logs\` for HTTP status and PHP errors.
 - Stop any background \`start_playground\` instance when verification finishes.`,
   },
   cursor: {
     filename: "cms-playground.mdc",
     content: `---
-description: Use @cms-playground to boot Joomla, WordPress, Drupal, TYPO3, and Kirby PHP-WASM sandboxes locally
+description: Use @cms-playground to boot Joomla, WordPress, Drupal, TYPO3, Kirby, and Laravel PHP-WASM sandboxes locally
 globs: ["**/*.php", "**/blueprint.json", "**/*.xml", "**/*.info.yml"]
 alwaysApply: false
 ---
@@ -525,7 +542,7 @@ alwaysApply: false
 
 - Never assume local PHP, Apache, or MySQL is installed.
 - Check available adapters and schemas offline with \`npx @cms-playground/cli map --json\`.
-- Verify routes in one command with \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\` (swap \`--wp\` for \`--joomla\`, \`${drupalFlags}\`, \`--typo3\`, or \`--kirby\`).
+- Verify routes in one command with \`npx @cms-playground/cli fetch / --wp --auto-mount --verify-status=200 --fail-on-php-error --json\` (swap \`--wp\` for \`--joomla\`, \`${drupalFlags}\`, \`--typo3\`, \`--kirby\`, or \`${laravelFlags}\`).
 - For non-interactive setup, run \`npx @cms-playground/cli run-blueprint\` with a \`blueprint.json\` validated against \`npx @cms-playground/cli docs adapter-steps\`.
 - Pass \`--cwd=<dir>\` when running from outside the extension directory and \`--verbosity=debug\` when diagnosing boot failures.`,
   },
@@ -533,7 +550,7 @@ alwaysApply: false
     filename: "SKILL.md",
     content: `---
 name: cms-playground
-description: Run Joomla, WordPress, Drupal, TYPO3, and Kirby locally in WebAssembly (@php-wasm/node) with zero server or database setup.
+description: Run Joomla, WordPress, Drupal, TYPO3, Kirby, and Laravel locally in WebAssembly (@php-wasm/node) with zero server or database setup.
 ---
 
 # @cms-playground Skill
@@ -541,12 +558,13 @@ description: Run Joomla, WordPress, Drupal, TYPO3, and Kirby locally in WebAssem
 Install directly with \`npx @cms-playground/cli setup agent\` instead of copying by hand.
 
 ## Quick Commands
-- \`npx @cms-playground/cli list --json\` to inspect all five CMS adapters and PHP versions
+- \`npx @cms-playground/cli list --json\` to inspect supported adapters and PHP versions
 - \`npx @cms-playground/cli start --joomla --auto-mount --port=0 --json\` to start a sandbox
 - \`npx @cms-playground/cli fetch / ${drupalFlags} --auto-mount --verify-status=200 --fail-on-php-error --json\` for one-shot verification
 - \`npx @cms-playground/cli run-blueprint --wp --blueprint=./blueprint.json --json\` for headless Blueprints
 - \`npx @cms-playground/cli publish-static --kirby --output=./dist --clean --fail-on-error\` for static export
 - \`npx @cms-playground/cli cli --typo3 -- cache:flush\` for native CMS CLI passthrough
+- \`npx @cms-playground/cli cli ${laravelFlags} -- route:list\` to list Laravel routes with Artisan
 - \`npx @cms-playground/cli mcp\` to expose Playgrounds over stdio MCP
 
 ## Guardrails

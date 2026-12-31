@@ -127,6 +127,7 @@ export async function createWorkerPool({ count, primaryHandler, adapter, url, wo
   let closing = null;
   let primaryRunning = false;
   let nextReqId = 1;
+  let mountRevision = 0;
   const waitQueue = [];
 
   const workerSlots = workers.map((worker) => {
@@ -175,6 +176,7 @@ export async function createWorkerPool({ count, primaryHandler, adapter, url, wo
           const message = {
             type: 'request',
             id,
+            mountRevision,
             url: req.url,
             method: req.method,
             headers: req.headers,
@@ -258,6 +260,9 @@ export async function createWorkerPool({ count, primaryHandler, adapter, url, wo
   return {
     size: slots.length,
     dispatchPhp,
+    invalidateMounts() {
+      mountRevision++;
+    },
     runOnPrimary,
     close,
   };

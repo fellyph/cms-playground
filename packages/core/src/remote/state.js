@@ -26,6 +26,11 @@ export const DEFAULT_CMS_STATE_PATHS = Object.freeze({
     'config/system/settings.php', 'config/sites', 'public/fileadmin', 'var/sqlite',
   ]),
   kirby: Object.freeze(['content', 'site/accounts', 'site/config']),
+  laravel: Object.freeze([
+    'app', 'bootstrap/app.php', 'bootstrap/providers.php', 'config',
+    'database/database.sqlite', 'database/database.sqlite-wal', 'database/factories',
+    'database/migrations', 'database/seeders', 'lang', 'public', 'resources', 'routes', 'storage/app',
+  ]),
 });
 
 const IGNORED_BASENAMES = new Set([

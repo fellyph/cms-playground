@@ -178,6 +178,7 @@ describe('Documentation verification', () => {
       '--drupal',
       '--typo3',
       '--kirby',
+      '--laravel',
       '--php',
       '--port',
       '--site',
@@ -208,5 +209,6 @@ describe('Documentation verification', () => {
     assert.match(listOut, /--drupal/);
     assert.match(listOut, /--typo3/);
     assert.match(listOut, /--kirby/);
+    assert.match(listOut, /--laravel/);
   });
 });

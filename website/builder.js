@@ -1,6 +1,10 @@
 import adapters from "./adapters.js";
 
-export const DEFAULT_CLI_ARGS = { joomla: "user:list", typo3: "cache:flush" };
+export const DEFAULT_CLI_ARGS = { joomla: "user:list", typo3: "cache:flush", laravel: "route:list" };
+
+export function defaultFetchPath(cms) {
+  return cms === "laravel" ? "/up" : "/";
+}
 
 export const COMMAND_OUTPUT_DEFAULTS = Object.freeze({
   "build-snapshot": "./snapshot.zip",
@@ -14,7 +18,7 @@ export function versionFlags(cms, cmsVersion, php) {
 }
 
 export function buildCommand({
-  cms, command = "start", php, cmsVersion = "", port = "8790", fetchPath = "/",
+  cms, command = "start", php, cmsVersion = "", port = "8790", fetchPath = defaultFetchPath(cms),
   cliArgs = "", outputPath, autoMount, useBlueprint, jsonOutput, debugVerbosity,
 }) {
   const adapter = adapters[cms];
@@ -28,8 +32,9 @@ export function buildCommand({
   parts.push(versionFlags(cms, cmsVersion, php));
 
   if (command === "start" && port && port !== "8790") parts.push(`--port=${port}`);
-  if (command !== "cli" && autoMount) parts.push("--auto-mount");
-  if (command === "run-blueprint" || (command !== "cli" && useBlueprint)) {
+  const supportsSetup = command !== "cli" || cms === "laravel";
+  if (supportsSetup && autoMount) parts.push("--auto-mount");
+  if (command === "run-blueprint" || (supportsSetup && useBlueprint)) {
     parts.push("--blueprint=./blueprint.json");
   }
   if (command === "build-snapshot" || command === "publish-static") {
@@ -49,7 +54,8 @@ export function buildCommand({
   // Matching Agent Prompt
   let promptText = "";
   if (command === "start") {
-    promptText = `Boot a disposable ${adapter.label} sandbox on PHP ${php} by running \`${cliCommand}\`. Wait until the server prints the Site URL, verify that the homepage returns HTTP 200 without PHP fatal errors, and report the URL and admin credentials.`;
+    const report = adapter.adminPath ? "the URL and admin credentials" : "the URL and HTTP status";
+    promptText = `Boot a disposable ${adapter.label} sandbox on PHP ${php} by running \`${cliCommand}\`. Wait until the server prints the Site URL, verify that the homepage returns HTTP 200 without PHP fatal errors, and report ${report}.`;
   } else if (command === "fetch") {
     promptText = `Run \`${cliCommand}\` to verify \`${fetchPath}\` on ${adapter.label} (PHP ${php}). Confirm HTTP 200 and zero PHP errors.`;
   } else if (command === "run-blueprint") {

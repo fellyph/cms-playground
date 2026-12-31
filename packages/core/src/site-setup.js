@@ -25,7 +25,12 @@ export async function installSiteFiles({ php, adapter, version, log }, { bundle,
 }
 
 export async function restoreRemoteSite(setup, session, workDir) {
-  const hasCore = existsSync(join(workDir, 'index.php')) || existsSync(join(workDir, 'public', 'index.php'));
+  // The public front controller can be part of the synced application state.
+  // Its CLI entrypoint is installed with the bundle, outside the web root.
+  const { adapter } = setup;
+  const hasCore = adapter.publicDir && adapter.cliEntrypoint
+    ? existsSync(join(workDir, adapter.cliEntrypoint))
+    : existsSync(join(workDir, 'index.php')) || existsSync(join(workDir, 'public', 'index.php'));
   let bundle = null;
   let hasState = false;
   setup.log(`Pulling remote state from ${session.location.formatted}...`);

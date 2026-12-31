@@ -31,6 +31,7 @@ import {
   createRequestQueue,
   loadPhpWasm,
   mountDirectories,
+  mountSiteDirectory,
   packZip,
   randomPassword,
   runPhpCode,
@@ -59,6 +60,18 @@ const RECOGNIZED_SITE_MARKERS = [
   'public/typo3',
   'index.php',
 ];
+
+function resolveHttpRoot(publicDir) {
+  if (publicDir == null) return DOCUMENT_ROOT;
+  if (typeof publicDir !== 'string' || /[\\\0]/.test(publicDir) ||
+      publicDir.split('/').some((part) => !part || part === '.' || part === '..')) {
+    throw new PlaygroundError('Adapter publicDir must be a relative directory inside the application.', {
+      code: 'invalid_path',
+      exitCode: EXIT_CODES.VALIDATION,
+    });
+  }
+  return `${DOCUMENT_ROOT}/${publicDir}`;
+}
 
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -271,6 +284,8 @@ async function bootSite({
   const effectiveVersion = version
     ?? loadedBlueprint?.blueprint?.preferredVersions?.[adapter.name]
     ?? adapter.defaultVersion;
+  const httpRoot = resolveHttpRoot(adapter.publicDir);
+  await adapter.validateVersion?.(effectiveVersion);
 
   if (adapter.supportedPhp && !adapter.supportedPhp.includes(String(effectivePhp))) {
     throw new PlaygroundError(
@@ -330,12 +345,12 @@ async function bootSite({
 
     if (!detectedAutoMount) {
       throw new PlaygroundError(
-        `Could not detect a ${adapter.label} extension/plugin/theme in ${targetDir}`,
+        `Could not detect a ${adapter.label} project, extension, plugin or theme in ${targetDir}`,
         {
           code: 'auto_mount_not_found',
           exitCode: EXIT_CODES.NOT_FOUND,
           suggestions: [
-            'Pass --cwd=<project-dir> or --auto-mount=<dir> pointing to a valid extension/plugin/theme directory.',
+            'Pass --cwd=<project-dir> or --auto-mount=<dir> pointing to a supported project directory.',
           ],
         }
       );
@@ -362,6 +377,7 @@ async function bootSite({
   let remoteSession = null;
   let rootHostDir = absSite;
   let rootMountHandler = null;
+  let refreshMounts = null;
 
   const dispose = ({ keepRemoteSite = false } = {}) => {
     try {
@@ -407,7 +423,7 @@ async function bootSite({
         })
       : null;
 
-    const [{ PHPRequestHandler, createNodeFsMountHandler }, bootedPhp, preloadedPack] = await Promise.all([
+    const [{ SiteRequestHandler, createNodeFsMountHandler }, bootedPhp, preloadedPack] = await Promise.all([
       loadPhpWasm(),
       bootPhp({ phpVersion: String(effectivePhp), extensions: adapter.phpExtensions }),
       preparedHit ? loadHotPackAsync(preparedHit.preparedDir) : Promise.resolve(null),
@@ -422,14 +438,14 @@ async function bootSite({
       if (!absSite && (sharedRoot || (allowCli && adapter.cliEntrypoint))) {
         ephemeralRootDir = mkdtempSync(join(tmpdir(), `cms-pg-site-${adapter.name}-`));
         rootHostDir = ephemeralRootDir;
-        await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(ephemeralRootDir));
+        refreshMounts = await mountSiteDirectory(php, ephemeralRootDir);
       }
     };
 
     const createHandler = (absoluteUrl) =>
-      new PHPRequestHandler({
+      new SiteRequestHandler({
         php,
-        documentRoot: DOCUMENT_ROOT,
+        documentRoot: httpRoot,
         absoluteUrl,
         cookieStore: false,
         getFileNotFoundAction: (relativePath) => adapter.getFileNotFoundAction(relativePath),
@@ -464,6 +480,7 @@ async function bootSite({
         log: statusLog,
       });
       return {
+        version: updated?.version,
         username: updated?.username ?? preparedCredentials?.username,
         password: updated?.password ?? preparedPassword,
       };
@@ -559,7 +576,7 @@ async function bootSite({
         log: statusLog,
       });
 
-      await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(remoteWorkDir));
+      refreshMounts = await mountSiteDirectory(php, remoteWorkDir);
 
       const restored = await restoreRemoteSite(setup, remoteSession, remoteWorkDir);
       bundle = restored.bundle;
@@ -568,7 +585,7 @@ async function bootSite({
     } else {
       if (absSite) {
         if (!reset) statusLog(`Mounting local site ${absSite}...`);
-        await php.mount(DOCUMENT_ROOT, createNodeFsMountHandler(absSite));
+        refreshMounts = await mountSiteDirectory(php, absSite);
       } else {
         await ensureEphemeralRootMounted();
       }
@@ -578,13 +595,14 @@ async function bootSite({
       info = await configureSite(setup, { url, password, site: reset ? null : absSite, bundle });
     }
 
+    const siteVersion = info.version ?? bundle?.version ?? effectiveVersion;
     if (absSite && reset) {
       writeFileSync(
         join(absSite, SITE_MARKER_FILE),
         JSON.stringify(
           {
             cms: adapter.name,
-            version: bundle?.version ?? effectiveVersion,
+            version: siteVersion,
             initializedAt: new Date().toISOString(),
           },
           null,
@@ -631,13 +649,14 @@ async function bootSite({
       php,
       handler,
       bundle,
-      version: bundle?.version ?? effectiveVersion,
-      username: info.username ?? 'admin',
-      password: info.password ?? password,
+      version: siteVersion,
+      username: adapter.adminPath === null ? null : info.username ?? 'admin',
+      password: adapter.adminPath === null ? null : info.password ?? password,
       loadedBlueprint,
       mounts: allMounts,
       rootHostDir,
       rootMountHandler,
+      refreshMounts,
       preparedDir: preparedDirUsed,
       upperDir,
       remoteSession,
@@ -878,7 +897,9 @@ export async function startPlayground({
     throw new PlaygroundError(`${adapter?.label ?? 'This CMS'} adapter does not support --login auto-login`, {
       code: 'unsupported_operation',
       exitCode: EXIT_CODES.VALIDATION,
-      suggestions: ['Start without --login and sign in manually with the printed Admin URL and credentials.'],
+      suggestions: [adapter?.adminPath === null
+        ? 'Start without --login. This application has no built-in admin account.'
+        : 'Start without --login and sign in manually with the printed Admin URL and credentials.'],
     });
   }
   const publishConfig = publishStaticOptions ? normalizePublishOptions(publishStaticOptions) : null;
@@ -955,6 +976,7 @@ export async function startPlayground({
           phpVersion: sitePhp,
           extensions: adapter.phpExtensions ?? [],
           documentRoot: DOCUMENT_ROOT,
+          httpRoot: handler.documentRoot,
           url: boundUrl,
           rootMode: booted.preparedDir && booted.upperDir ? 'overlay' : 'nodefs',
           preparedDir: booted.preparedDir,
@@ -1173,7 +1195,14 @@ export async function startPlayground({
       return await runExclusive(async () => {
         assertOpen();
 
-        return execCmsCli({ adapter, booted, args });
+        try {
+          return await execCmsCli({ adapter, booted, args });
+        } finally {
+          if (booted.refreshMounts) {
+            workerPool?.invalidateMounts();
+            await booted.refreshMounts(booted.mounts);
+          }
+        }
       });
     };
 
@@ -1219,7 +1248,7 @@ export async function startPlayground({
     return {
       url: boundUrl,
       port: boundPort,
-      adminUrl: `${boundUrl}${adapter.adminPath ?? '/'}`,
+      adminUrl: adapter.adminPath === null ? null : `${boundUrl}${adapter.adminPath ?? '/'}`,
       landingUrl: `${boundUrl}${landingPage}`,
       loginUrl: autoLogin ? `${boundUrl}/__login` : null,
       publishUrl: publishConfig ? `${boundUrl}/__publish` : null,

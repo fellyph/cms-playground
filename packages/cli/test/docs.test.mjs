@@ -107,7 +107,7 @@ describe('@cms-playground/cli docs command', () => {
     assert.ok(cliMap.commands.some((c) => c.id === 'docs'));
   });
 
-  it('loads all 5 built-in CMS adapters in docs adapter-steps via the lazy CLI binary', () => {
+  it('loads all built-in adapters in docs adapter-steps via the lazy CLI binary', () => {
     const cleanEnv = { ...process.env, CMS_PLAYGROUND_AGENT: '', CI: '' };
     const textOut = execFileSync(process.execPath, [CLI_BIN, 'docs', 'adapter-steps'], {
       encoding: 'utf8',
@@ -121,6 +121,8 @@ describe('@cms-playground/cli docs command', () => {
       '## Drupal (--drupal)',
       '## TYPO3 (--typo3)',
       '## Kirby (--kirby)',
+      '## Laravel (--laravel)',
+      'Native CLI: `artisan`',
       'setGlobalConfig',
       'setSiteOption',
       'setFrontPage',
@@ -142,6 +144,7 @@ describe('@cms-playground/cli docs command', () => {
       'Drupal (--drupal)',
       'TYPO3 (--typo3)',
       'Kirby (--kirby)',
+      'Laravel (--laravel)',
     ]) {
       assert.ok(
         parsed.data.topic.headings.includes(heading),

@@ -39,7 +39,7 @@ const SHARED_CMS_RUNTIME_FLAGS = Object.freeze([
   { name: '--blueprint', value: '<file|url>', description: 'Blueprint JSON file path or URL to execute after boot' },
   { name: '--mount', value: '<src:vfs>', repeatable: true, description: 'Mount a host folder into VFS after configure' },
   { name: '--mount-before-install', value: '<src:vfs>', repeatable: true, description: 'Mount a host folder into VFS before configure' },
-  { name: '--auto-mount', value: '[dir]', description: 'Auto-detect and mount a CMS extension/plugin/theme (default: CWD)' },
+  { name: '--auto-mount', value: '[dir]', description: 'Auto-detect and mount a project, extension, plugin or theme (default: CWD)' },
 ]);
 
 function buildCmsSelectionFlags(adapters) {
@@ -66,7 +66,7 @@ export function describeAdapter(adapter) {
     defaultVersion: adapter.defaultVersion ?? null,
     defaultPhp: adapter.defaultPhp ?? null,
     supportedPhp: [...(adapter.supportedPhp ?? [])],
-    adminPath: adapter.adminPath ?? '/',
+    adminPath: adapter.adminPath === undefined ? '/' : adapter.adminPath,
     cliEntrypoint: adapter.cliEntrypoint ?? null,
   };
 }
@@ -92,7 +92,7 @@ export function buildCliMap() {
         { name: '--host', value: '<address>', description: 'Bind address (default: 127.0.0.1)' },
         { name: '--workers', value: '<n|auto>', description: 'Number of PHP-WASM request workers (default: 1, "auto" for min(6, cpus-1))' },
         { name: '--ready-file', value: '<path>', description: 'Atomically write JSON ready receipt to <path> when listening' },
-        { name: '--login', value: null, description: 'Enable local /__login auto-login endpoint on start' },
+        { name: '--login', value: null, description: 'Enable local /__login for adapters with auto-login support' },
         { name: '--open', value: null, description: 'Open the site or auto-login URL in your default browser' },
         { name: '--dry-run', value: null, description: 'Validate --auto-mount and --blueprint without booting PHP-WASM' },
         { name: '--publish-static', value: '[dir]', description: 'Enable static publishing on start via /__publish (default dir: ./dist)' },

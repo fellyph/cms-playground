@@ -220,6 +220,28 @@ describe('@cms-playground/core remote provider registry', () => {
 });
 
 describe('@cms-playground/core remote state scanning & manifests', () => {
+  it('syncs Laravel application state without environment secrets, dependencies or runtime caches', (t) => {
+    const root = makeTmpDir();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const tracked = [
+      'app/Models/User.php', 'bootstrap/app.php', 'bootstrap/providers.php', 'config/app.php',
+      'database/database.sqlite', 'database/database.sqlite-wal', 'database/migrations/users.php',
+      'database/seeders/DatabaseSeeder.php', 'database/factories/UserFactory.php', 'lang/pt_BR/messages.php',
+      'public/index.php', 'resources/views/home.blade.php',
+      'routes/web.php', 'storage/app/public/image.jpg',
+    ];
+    const ignored = [
+      '.env', 'bootstrap/cache/config.php', 'database/database.sqlite-shm', 'storage/framework/views/page.php',
+      'storage/logs/laravel.log', 'vendor/autoload.php',
+    ];
+    for (const file of [...tracked, ...ignored]) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), 'test');
+    }
+    const files = scanStateDirectory(root, resolveAdapterStatePaths('laravel'));
+    assert.deepEqual(Object.keys(files), tracked.sort());
+  });
+
   it('resolves adapter state paths with override, defaults, and whole-site fallback', () => {
     assert.deepEqual(resolveAdapterStatePaths({ name: 'wp' }), [...DEFAULT_CMS_STATE_PATHS.wp]);
     assert.deepEqual(resolveAdapterStatePaths({ name: 'joomla' }), [...DEFAULT_CMS_STATE_PATHS.joomla]);

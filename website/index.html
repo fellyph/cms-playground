@@ -7,12 +7,12 @@
     <title>@cms-playground — Local CMS Sandboxes for AI Agents</title>
     <meta
       name="description"
-      content="Run Joomla, WordPress, Drupal, TYPO3, and Kirby locally in WebAssembly with zero server or database setup. Copy-pasteable agent prompts, interactive CLI &amp; Blueprint builder, setup agent, and MCP tools."
+      content="Run Joomla, WordPress, Drupal, TYPO3, Kirby, and Laravel locally in WebAssembly with zero server or database setup. Copy-pasteable agent prompts, interactive CLI &amp; Blueprint builder, setup agent, and MCP tools."
     />
     <meta property="og:title" content="@cms-playground — Local CMS Sandboxes for AI Agents" />
     <meta
       property="og:description"
-      content="Boot disposable Joomla, WordPress, Drupal, TYPO3, and Kirby instances in PHP-WASM in one command. Built for coding agents, Blueprints, static publishing, and MCP."
+      content="Boot disposable Joomla, WordPress, Drupal, TYPO3, Kirby, and Laravel instances in PHP-WASM in one command. Built for coding agents, Blueprints, static publishing, and MCP."
     />
     <meta property="og:type" content="website" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
@@ -41,7 +41,7 @@
           target="_blank"
           rel="noopener noreferrer"
         >
-          Boot Joomla, WordPress, Drupal, TYPO3, and Kirby locally with zero PHP or Docker setup →
+          Boot Joomla, WordPress, Drupal, TYPO3, Kirby, and Laravel locally with zero PHP or Docker setup →
         </a>
       </div>
     </div>
@@ -133,7 +133,7 @@
             </h1>
 
             <p class="hero-lead">
-              Give your coding agent a disposable Joomla, WordPress, Drupal, TYPO3, or Kirby site in one command.
+              Give your coding agent a disposable Joomla, WordPress, Drupal, TYPO3, Kirby, or Laravel site in one command.
               Auto-mount code, verify routes with <code>fetch</code>, run Blueprints headlessly, publish static
               bundles, and connect over MCP without PHP, Apache, or MySQL.
             </p>
@@ -194,6 +194,14 @@
                   >
                     Kirby
                   </button>
+                  <button
+                    type="button"
+                    class="mini-toggle-btn"
+                    data-hero-cmd="npx @cms-playground/cli start --laravel --auto-mount"
+                    aria-pressed="false"
+                  >
+                    Laravel
+                  </button>
                 </div>
                 <button
                   type="button"
@@ -214,8 +222,8 @@
               <h2 class="section-title" id="why-heading">Why @cms-playground for agents</h2>
               <div class="editorial-copy">
                 <p>
-                  Coding agents write Joomla extensions, WordPress plugins, Drupal modules, TYPO3 extensions, and
-                  Kirby sites fast, then stall when they need a live runtime to verify their output. Docker stacks
+                  Coding agents write Joomla extensions, WordPress plugins, Drupal modules, TYPO3 extensions,
+                  Kirby sites, and Laravel apps fast, then stall when they need a live runtime to verify their output. Docker stacks
                   take minutes to boot, local PHP versions drift, and shared databases leak state across runs.
                 </p>
                 <p>
@@ -246,9 +254,9 @@
                     />
                   </svg>
                 </div>
-                <h3>Five CMSs in PHP-WASM</h3>
+                <h3>Six adapters in PHP-WASM</h3>
                 <p>
-                  Boots Joomla, WordPress, Drupal, TYPO3, and Kirby on PHP <code>7.4</code>–<code>8.5</code>.
+                  Boots Joomla, WordPress, Drupal, TYPO3, Kirby, and Laravel on PHP <code>7.4</code>–<code>8.5</code>.
                   Bundles and prepared sites cache locally in <code>~/.cache/cms-playground</code> for fast repeat runs.
                 </p>
               </article>
@@ -273,7 +281,7 @@
                 </div>
                 <h3>Auto-mount &amp; one-shot fetch</h3>
                 <p>
-                  Pass <code>--auto-mount</code> to detect manifests across all five CMSs, then run
+                  Pass <code>--auto-mount</code> to detect projects across all six adapters, then run
                   <code>fetch</code> with <code>--verify-status=200</code> and <code>--fail-on-php-error</code>.
                 </p>
               </article>
@@ -339,6 +347,9 @@
                 </button>
                 <button type="button" class="filter-pill" data-prompt-filter="kirby" aria-pressed="false">
                   Kirby
+                </button>
+                <button type="button" class="filter-pill" data-prompt-filter="laravel" aria-pressed="false">
+                  Laravel
                 </button>
                 <button type="button" class="filter-pill" data-prompt-filter="agent" aria-pressed="false">
                   Setup &amp; MCP
@@ -555,7 +566,46 @@
                 </details>
               </article>
 
-              <!-- Prompt 6: Setup & MCP -->
+              <!-- Prompt 6: Laravel -->
+              <article class="prompt-card" data-cms="laravel">
+                <div class="prompt-card-top">
+                  <div class="prompt-meta">
+                    <span class="cms-badge cms-badge-laravel">Laravel</span>
+                    <span class="prompt-tag">Application health</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-copy-prompt"
+                    data-copy-text="From the Laravel project root, run `npx @cms-playground/cli fetch /up --laravel --auto-mount --verify-status=200 --fail-on-php-error --json`. Report the health check status and any PHP errors."
+                  >
+                    Copy prompt
+                  </button>
+                </div>
+                <p class="prompt-text">
+                  From the Laravel project root, run <code>npx @cms-playground/cli fetch /up --laravel --auto-mount --verify-status=200 --fail-on-php-error --json</code>. Report the health check status and any PHP errors.
+                </p>
+                <details class="prompt-details">
+                  <summary>Show command</summary>
+                  <div class="details-body">
+                    <div class="code-frame">
+                      <div class="code-frame-bar">
+                        <span class="code-lang">Bash</span>
+                        <button
+                          type="button"
+                          class="code-copy-btn"
+                          data-copy-target="laravel-health-command"
+                          aria-label="Copy Bash command"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <pre><code id="laravel-health-command">npx @cms-playground/cli fetch /up --laravel --auto-mount --verify-status=200 --fail-on-php-error --json</code></pre>
+                    </div>
+                  </div>
+                </details>
+              </article>
+
+              <!-- Prompt 7: Setup & MCP -->
               <article class="prompt-card" data-cms="agent">
                 <div class="prompt-card-top">
                   <div class="prompt-meta">
@@ -596,11 +646,11 @@
                 </details>
               </article>
 
-              <!-- Prompt 7: Blueprint CI -->
-              <article class="prompt-card" data-cms="joomla wp drupal typo3 kirby">
+              <!-- Prompt 8: Blueprint CI -->
+              <article class="prompt-card" data-cms="joomla wp drupal typo3 kirby laravel">
                 <div class="prompt-card-top">
                   <div class="prompt-meta">
-                    <span class="cms-badge cms-badge-multi">All 5 CMSs</span>
+                    <span class="cms-badge cms-badge-multi">All adapters</span>
                     <span class="prompt-tag">Headless Blueprint CI</span>
                   </div>
                   <button
@@ -677,6 +727,10 @@
                       <input type="radio" id="cms-kirby" name="cms" value="kirby" />
                       <span>Kirby (<code>--kirby</code>)</span>
                     </label>
+                    <label class="choice-pill" for="cms-laravel">
+                      <input type="radio" id="cms-laravel" name="cms" value="laravel" />
+                      <span>Laravel (<code>--laravel</code>)</span>
+                    </label>
                   </div>
                 </fieldset>
 
@@ -728,6 +782,14 @@
                     />
                   </div>
 
+                  <div class="field" id="laravel-version-field" hidden>
+                    <label for="laravel-version">Laravel version</label>
+                    <select id="laravel-version" name="laravelVersion">
+                      <option value="13" selected>13 (default)</option>
+                      <option value="12">12</option>
+                    </select>
+                  </div>
+
                   <div class="field" id="port-field">
                     <label for="port-input">Port</label>
                     <input
@@ -748,7 +810,7 @@
                     name="fetchPath"
                     type="text"
                     value="/"
-                    placeholder="/, /administrator/, /wp-admin/"
+                    placeholder="/, /up, /administrator/, /wp-admin/"
                     autocomplete="off"
                   />
                 </div>
@@ -760,7 +822,7 @@
                     name="cliArgs"
                     type="text"
                     value="user:list"
-                    placeholder="user:list, cache:clean"
+                    placeholder="user:list, cache:flush, route:list"
                     autocomplete="off"
                   />
                 </div>
@@ -893,7 +955,7 @@
                 <h2 class="section-title" id="rules-heading">Drop-in agent instructions</h2>
                 <p class="section-subtitle">
                   Run <code>npx @cms-playground/cli setup agent</code> and <code>npx @cms-playground/cli agents init</code>,
-                  or copy one of these templates for Joomla, WordPress, Drupal, TYPO3, and Kirby workflows.
+                  or copy one of these templates for Joomla, WordPress, Drupal, TYPO3, Kirby, and Laravel workflows.
                 </p>
               </div>
 
@@ -937,7 +999,7 @@
             </h2>
             <p class="cta-lead">
               Open source, GPL-2.0-or-later, Node.js 24.18+. Run <code>npx @cms-playground/cli setup agent</code>,
-              boot Joomla, WordPress, Drupal, TYPO3, or Kirby locally, or build a new CMS adapter.
+              boot Joomla, WordPress, Drupal, TYPO3, Kirby, or Laravel locally, or build a new CMS adapter.
             </p>
 
             <div class="hero-actions cta-actions">
@@ -1053,6 +1115,15 @@
                   rel="noopener noreferrer"
                 >
                   @cms-playground/kirby
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://github.com/fellyph/cms-playground/tree/main/packages/laravel"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  @cms-playground/laravel
                 </a>
               </li>
               <li>

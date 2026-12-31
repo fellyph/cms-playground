@@ -39,7 +39,7 @@ test('builder, fallback catalog and help agree with registered CMS adapters', as
 
     const native = buildCommand({ cms, command: 'cli' });
     const expectedCommand = adapter.cliEntrypoint ? 'cli' : 'start';
-    const args = { joomla: ' -- user:list', typo3: ' -- cache:flush' };
+    const args = { joomla: ' -- user:list', typo3: ' -- cache:flush', laravel: ' -- route:list' };
     const defaults = `${flag}=${adapter.defaultVersion} --php=${adapter.defaultPhp}`;
     assert.equal(native.cliCommand, `npx @cms-playground/cli ${expectedCommand} ${defaults}${args[cms] ?? ''}`);
     assert.ok(native.promptText.includes(native.cliCommand));
@@ -72,6 +72,16 @@ test('switching CMS revalidates the PHP version and native command together', ()
   assert.equal(drupal.cliCommand, 'npx @cms-playground/cli start --drupal=latest --php=8.4');
 });
 
+test('Laravel commands use the application URL, health route and Artisan', () => {
+  const start = buildCommand({ cms: 'laravel', php: '8.2' });
+  assert.equal(start.cliCommand, 'npx @cms-playground/cli start --laravel=13 --php=8.4');
+  assert.doesNotMatch(start.promptText, /admin|credentials/i);
+  const health = buildCommand({ cms: 'laravel', command: 'fetch', autoMount: true });
+  assert.equal(health.cliCommand, 'npx @cms-playground/cli fetch /up --laravel=13 --php=8.4 --auto-mount --verify-status=200 --fail-on-php-error');
+  const artisan = buildCommand({ cms: 'laravel', cmsVersion: '12', command: 'cli', php: '8.5', autoMount: true });
+  assert.equal(artisan.cliCommand, 'npx @cms-playground/cli cli --laravel=12 --php=8.5 --auto-mount -- route:list');
+});
+
 test('website/app.js passes Node syntax check', async () => {
   await execFileAsync(process.execPath, ['--check', path.join(rootDir, 'website', 'app.js')]);
 });
@@ -92,6 +102,9 @@ test('buildSite outputs complete static bundle with .nojekyll and CLI version', 
 
     const html = await fs.readFile(path.join(tmpDir, 'index.html'), 'utf8');
     const drupalFlags = `--drupal=${adapters.drupal.defaultVersion} --php=${adapters.drupal.defaultPhp}`;
+    const laravelFlags = `--laravel=${adapters.laravel.defaultVersion} --php=${adapters.laravel.defaultPhp}`;
+    assert.ok(html.includes(`data-hero-cmd="npx @cms-playground/cli start ${laravelFlags} --auto-mount"`));
+    assert.ok(html.includes(`npx @cms-playground/cli fetch /up ${laravelFlags} --auto-mount`));
     assert.ok(html.includes(`data-hero-cmd="npx @cms-playground/cli start ${drupalFlags} --auto-mount"`));
     assert.ok(html.includes(`data-copy-text="npx @cms-playground/cli fetch / ${drupalFlags} --auto-mount`));
     assert.match(html, new RegExp(`PHP-WASM CLI v${result.version.replaceAll('.', '\\.')}`));
@@ -101,6 +114,10 @@ test('buildSite outputs complete static bundle with .nojekyll and CLI version', 
       '--drupal',
       '--typo3',
       '--kirby',
+      'data-prompt-filter="laravel"',
+      'data-cms="laravel"',
+      'name="cms" value="laravel"',
+      '@cms-playground/laravel',
       'setup agent',
       'publish-static',
       'fetch',
@@ -111,7 +128,7 @@ test('buildSite outputs complete static bundle with .nojekyll and CLI version', 
     }
 
     const appJs = await fs.readFile(path.join(tmpDir, 'app.js'), 'utf8');
-    for (const token of ['joomla', 'wp', 'drupal', 'typo3', 'kirby', 'setup agent']) {
+    for (const token of ['joomla', 'wp', 'drupal', 'typo3', 'kirby', 'laravel', 'runArtisan', 'migrate:status', 'setup agent']) {
       assert.ok(appJs.includes(token), `built website/app.js missing "${token}"`);
     }
   } finally {

@@ -47,6 +47,8 @@ Blueprints are declarative JSON files (`--blueprint=./blueprint.json` or an HTTP
 - **Kirby (`--kirby`)**:
   - `setSiteTitle` (`title`) — updates `Title:` in `content/site.txt`.
   - `createPage` (`slug`, optional `title`, `template`, `content`) — creates a flat-file page in `content/<slug>/<template>.txt`.
+- **Laravel (`--laravel`)**
+  - `runArtisan` runs a non-interactive `command` such as `migrate:status` in the current application.
 
 ## CMS-Specific Pitfalls & Admin Content Recipes
 

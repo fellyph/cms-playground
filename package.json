@@ -35,6 +35,8 @@
     "test:e2e:typo3": "node --test --test-timeout=240000 tests/e2e/typo3.e2e.test.mjs",
     "start:typo3": "node packages/cli/bin/cms-playground.mjs start --typo3",
     "test:e2e:kirby": "node --test --test-timeout=240000 tests/e2e/kirby.e2e.test.mjs",
-    "start:kirby": "node packages/cli/bin/cms-playground.mjs start --kirby"
+    "start:kirby": "node packages/cli/bin/cms-playground.mjs start --kirby",
+    "test:e2e:laravel": "node --test --test-timeout=240000 tests/e2e/laravel.e2e.test.mjs",
+    "start:laravel": "node packages/cli/bin/cms-playground.mjs start --laravel"
   }
 }

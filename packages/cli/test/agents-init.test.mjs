@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -107,6 +107,22 @@ describe('@cms-playground/cli agents init', () => {
     const content = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
     assert.ok(content.includes('Detected **WordPress** (wp-plugin)'));
     assert.ok(content.includes('--wp --auto-mount'));
+  });
+
+  it('preserves Laravel project guidance and adds auto-mount and Artisan commands', async () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, 'routes'));
+    writeFileSync(join(dir, 'artisan'), '<?php');
+    writeFileSync(join(dir, 'composer.json'), JSON.stringify({ require: { 'laravel/framework': '^13.0' } }));
+    writeFileSync(join(dir, 'AGENTS.md'), '# Laravel Application\n');
+
+    const { detected } = await initAgentsFile({ projectDir: dir, log: () => {} });
+    assert.equal(detected.cms, 'laravel');
+    assert.equal(detected.autoMountKind, 'laravel-app');
+    const instructions = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+    assert.match(instructions, /^# Laravel Application/);
+    assert.match(instructions, /start --laravel --auto-mount/);
+    assert.match(instructions, /cli --laravel --auto-mount -- --help/);
   });
 
   it('supports --dry-run without creating or modifying AGENTS.md', async () => {
