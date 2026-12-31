@@ -1,6 +1,6 @@
 # `@cms-playground`
 
-Run Joomla, WordPress, Drupal, TYPO3, and Kirby locally in PHP WebAssembly (`@php-wasm/node`) with zero PHP, web server, or database setup.
+Run Joomla, WordPress, Drupal, TYPO3, Kirby, or Laravel locally in PHP WebAssembly (`@php-wasm/node`) with zero PHP, web server, or database setup.
 
 Requires Node.js 24.18+ and npm 11.16+.
 
@@ -14,6 +14,7 @@ npx @cms-playground/cli start --wp
 npx @cms-playground/cli start --drupal
 npx @cms-playground/cli start --typo3
 npx @cms-playground/cli start --kirby
+npx @cms-playground/cli start --laravel
 
 # Pin CMS version, PHP version, and port
 npx @cms-playground/cli start --joomla=5.4 --php=8.3 --port=8790
@@ -59,8 +60,9 @@ npx @cms-playground/cli start --joomla --site=./my-site --host=127.0.0.1 --verbo
 npx @cms-playground/cli start --joomla --site=./my-site --reset
 npx @cms-playground/cli run-blueprint --wp --blueprint=./blueprint.json --quiet
 
-# Run a CMS native CLI (Joomla cli/joomla.php or TYPO3 bin/typo3) without local PHP
+# Run a CMS native CLI (Joomla cli/joomla.php, TYPO3 bin/typo3, or Laravel Artisan) without local PHP
 npx @cms-playground/cli cli --joomla -- user:list
+npx @cms-playground/cli cli --laravel -- route:list
 
 # Inspect or clear the local CMS bundle and prepared-site cache
 npx @cms-playground/cli cache path
@@ -122,7 +124,8 @@ Supported `mode` inputs are `start` (default), `run-blueprint`, `build-snapshot`
 ## Documentation
 
 - [Getting Started](docs/GETTING-STARTED.md). Installation, commands, flags, project config, caching, and environment variables.
-- [Hands-On Tutorial](docs/TUTORIAL.md). Walkthrough of testing all 5 CMSs, Blueprints, mounts, native CLI, and snapshots.
+- [Laravel](docs/LARAVEL.md). Start an app with SQLite, preview local routes and Blade views, and run Artisan.
+- [Hands-On Tutorial](docs/TUTORIAL.md). Walkthrough of testing all six adapters, Blueprints, mounts, native CLI, and snapshots.
 - [Blueprints](docs/BLUEPRINTS.md). Core and CMS-specific Blueprint steps with JSON examples.
 - [Writing a CMS Adapter](docs/ADAPTERS.md). Adapter contract and steps to add a new CMS.
 - [Roadmap](ROADMAP.md). Phased plan modeled on `@wp-playground/cli`.
@@ -135,6 +138,7 @@ Supported `mode` inputs are `start` (default), `run-blueprint`, `build-snapshot`
 - [`packages/drupal`](packages/drupal) (`@cms-playground/drupal`). Drupal adapter using official Drupal zips, automatic SQLite installation, `*.info.yml` module and theme `--auto-mount`, and Drupal Blueprint steps.
 - [`packages/typo3`](packages/typo3) (`@cms-playground/typo3`). TYPO3 adapter using official TYPO3 release zips, non-interactive SQLite setup, `ext_emconf.php` and `composer.json` `--auto-mount`, and native `typo3` CLI support.
 - [`packages/kirby`](packages/kirby) (`@cms-playground/kirby`). Kirby adapter using the official Starterkit (flat-file, zero database), automatic Panel admin account creation, plugin, site, and content `--auto-mount`, and Kirby Blueprint steps.
+- [`packages/laravel`](packages/laravel) (`@cms-playground/laravel`). Laravel 12 and 13 with Composer, SQLite, Artisan, and a `public/` web root.
 - [`packages/cli`](packages/cli) (`@cms-playground/cli`). Lazy-loading CLI entrypoint (`cms-playground`), terminal UI with per-CMS ASCII logos and structured errors, `.cms-playground.json` config loader, one-shot `fetch`, offline `docs` index, `setup agent`, `agents init`, and stdio MCP server.
 - [`action.yml`](action.yml). Reusable GitHub Action for CI workflows.
 
@@ -153,6 +157,7 @@ npm run test:e2e:wp
 npm run test:e2e:drupal
 npm run test:e2e:typo3
 npm run test:e2e:kirby
+npm run test:e2e:laravel
 
 # All end-to-end tests
 npm run test:e2e

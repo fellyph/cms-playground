@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -113,6 +113,39 @@ describe('@cms-playground/cli doctor and --dry-run', () => {
         blocker.close(() => r());
         blocker.closeAllConnections?.();
       });
+    }
+  });
+
+  it('validates Laravel version, auto-mount and Artisan steps without booting PHP-WASM', async () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, 'routes'));
+    writeFileSync(join(dir, 'artisan'), '<?php');
+    writeFileSync(join(dir, 'composer.json'), JSON.stringify({ require: { 'laravel/framework': '^12.0' } }));
+    const blueprintPath = join(dir, 'blueprint.json');
+    const blueprint = {
+      preferredVersions: { laravel: '12', php: '8.3' },
+      steps: [{ step: 'runArtisan', command: 'route:list' }],
+    };
+    writeFileSync(blueprintPath, JSON.stringify(blueprint));
+    const args = ['--laravel', '--dry-run', '--json', '--auto-mount', '--blueprint=blueprint.json'];
+    const opts = { cwd: dir, env: {} };
+
+    for (const command of ['start', 'run-blueprint']) {
+      const { result, output } = await captureLogs(() => run([command, ...args], opts));
+      const receipt = JSON.parse(output).data;
+      assert.equal(result, EXIT_CODES.OK);
+      assert.equal(receipt.version, '12');
+      assert.equal(receipt.phpVersion, '8.3');
+      if (command === 'start') assert.equal(receipt.autoMount.kind, 'laravel-app');
+      else assert.equal(receipt.steps[0].step, 'runArtisan');
+    }
+
+    const invalidVersion = { code: 'invalid_cms_version', exitCode: EXIT_CODES.VALIDATION };
+    await assert.rejects(run(['start', '--laravel=99', '--dry-run'], opts), invalidVersion);
+    blueprint.preferredVersions.laravel = '99';
+    writeFileSync(blueprintPath, JSON.stringify(blueprint));
+    for (const command of ['start', 'run-blueprint']) {
+      await assert.rejects(run([command, ...args], opts), invalidVersion);
     }
   });
 

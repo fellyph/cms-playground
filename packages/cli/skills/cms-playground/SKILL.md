@@ -1,6 +1,6 @@
 ---
 name: cms-playground
-description: "Run Joomla, WordPress, Drupal, TYPO3, and Kirby locally in WebAssembly (@php-wasm/node) using @cms-playground/cli with zero server or database setup. Use when an agent needs to boot a disposable or persistent PHP CMS instance, auto-mount a local extension/plugin/theme, run HTTP fetch checks, run headless Blueprints, export .zip snapshots, publish static sites, execute native CMS CLIs, query offline docs/map catalogs, or control Playgrounds over MCP."
+description: "Run Joomla, WordPress, Drupal, TYPO3, Kirby, or Laravel locally in WebAssembly (@php-wasm/node) using @cms-playground/cli with zero server or database setup. Use when an agent needs to boot a disposable or persistent PHP CMS instance, auto-mount a local extension/plugin/theme, run HTTP fetch checks, run headless Blueprints, export .zip snapshots, publish static sites, execute native CMS CLIs, query offline docs/map catalogs, or control Playgrounds over MCP."
 ---
 
 # `@cms-playground`
@@ -16,6 +16,7 @@ Pick one CMS flag per command:
 - `--drupal[=<ver>]` for Drupal on SQLite
 - `--typo3[=<ver>]` for TYPO3 on SQLite (native CLI `typo3/sysext/core/bin/typo3`)
 - `--kirby[=<ver>]` for the flat-file Kirby Starterkit
+- `--laravel` for Laravel 13 or `--laravel=12` for Laravel 12 on SQLite. Only `public/` is served. Check `/up` and omit `--login` because there is no built-in admin account.
 
 Run `cms-playground list` (or `cms-playground list --json`) to inspect registered adapters, default versions, admin paths, and supported PHP versions.
 
@@ -30,6 +31,7 @@ cms-playground start --wp=6.7 --php=8.4 --port=8791
 cms-playground start --drupal --port=0 --json
 cms-playground start --typo3
 cms-playground start --kirby
+cms-playground start --laravel
 
 # Reuse or reset a persistent local site directory
 cms-playground start --joomla --site=./my-joomla-site
@@ -49,6 +51,7 @@ cms-playground start --wp --auto-mount=./my-plugin
 cms-playground start --drupal --auto-mount=./my-module
 cms-playground start --typo3 --auto-mount=./my-extension
 cms-playground start --kirby --auto-mount=./my-site
+cms-playground start --laravel --auto-mount=./my-app
 ```
 
 For explicit mounts:
@@ -97,6 +100,7 @@ Pass native CLI arguments after `--`:
 cms-playground cli --joomla -- user:list
 cms-playground cli --joomla --site=./my-joomla-site -- cache:clean
 cms-playground cli --typo3 -- cache:flush
+cms-playground cli --laravel -- route:list
 ```
 
 ### 8. Inspect or clear the bundle cache

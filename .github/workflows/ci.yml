@@ -109,7 +109,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cms: [joomla, wp, drupal, typo3, kirby]
+        cms: [joomla, wp, drupal, typo3, kirby, laravel]
 
     steps:
       - uses: actions/checkout@v7
