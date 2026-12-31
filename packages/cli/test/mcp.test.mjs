@@ -143,6 +143,20 @@ describe('@cms-playground/cli MCP server', () => {
     assert.equal(listed.result.tools.length, MCP_TOOLS.length);
   });
 
+  it('advertises Laravel with Artisan and no admin path through list_adapters', async () => {
+    const server = createMcpServer();
+    const response = await server.handleMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'list_adapters', arguments: {} },
+    });
+    const { adapters } = JSON.parse(response.result.content[0].text);
+    const laravel = adapters.find((adapter) => adapter.name === 'laravel');
+    assert.equal(laravel.cliEntrypoint, 'artisan');
+    assert.equal(laravel.adminPath, null);
+  });
+
   it('supports start_playground, fetch_page, read_php_logs, run_cms_cli, run_blueprint, and stop_playground', async () => {
     const { deps, closedIds } = createMockDeps();
     const server = createMcpServer(deps);

@@ -155,6 +155,21 @@ describe('@cms-playground/core blueprints', () => {
     }
   });
 
+  it('validates adapter string fields before PHP starts', () => {
+    const adapterStepSchemas = {
+      runArtisan: { requiredFields: ['command'], stringFields: ['command'] },
+    };
+    const check = (command) => validateBlueprintSteps({ steps: [{ step: 'runArtisan', command }] }, { adapterStepSchemas });
+    assert.equal(check('migrate --force'), 1);
+    for (const invalid of [42, ['migrate'], '', '   ', null, undefined]) {
+      assert.throws(() => check(invalid), {
+        code: 'invalid_blueprint_step',
+        pointer: '/steps/0/command',
+        message: /non-empty string/,
+      });
+    }
+  });
+
   it('validateBlueprintSteps validates step names, required fields, VFS paths, and sets JSON pointers before boot', () => {
     const adapterSteps = { customStep: async () => {} };
     const adapterStepSchemas = {

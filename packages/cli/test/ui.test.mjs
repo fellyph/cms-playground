@@ -24,8 +24,8 @@ import {
 const ASCII_PRINTABLE = /^[\x20-\x7e]+$/;
 
 describe('@cms-playground/cli UI brand registry & ASCII logos', () => {
-  it('defines uniform 6-line 19-column pure-ASCII logos and metadata for all 5 built-in CMSs', () => {
-    const expectedIds = ['joomla', 'wp', 'drupal', 'typo3', 'kirby'];
+  it('defines uniform 6-line 19-column pure-ASCII logos and metadata for all built-in adapters', () => {
+    const expectedIds = ['joomla', 'wp', 'drupal', 'typo3', 'kirby', 'laravel'];
 
     for (const id of expectedIds) {
       const brand = CMS_BRANDS[id];
@@ -72,7 +72,7 @@ describe('@cms-playground/cli UI brand registry & ASCII logos', () => {
   });
 
   it('renders plain and colored CMS logos whose stripped output matches the raw ASCII art', () => {
-    for (const id of ['joomla', 'wp', 'drupal', 'typo3', 'kirby']) {
+    for (const id of Object.keys(CMS_BRANDS)) {
       const plain = renderCmsLogo(id, { color: false });
       const colored = renderCmsLogo(id, { color: true });
 
@@ -198,6 +198,20 @@ describe('@cms-playground/cli UI banners, list, cache, and error renderers', () 
     assert.ok(stripAnsi(remoteUriBanner).includes('  Sync URL: http://127.0.0.1:8790/__sync'));
   });
 
+  it('shows the Laravel site and Artisan without admin links or credentials', () => {
+    const adapter = { name: 'laravel', label: 'Laravel', adminPath: null, cliEntrypoint: 'artisan' };
+    const banner = renderStartBanner({
+      adapter,
+      instance: { url: 'http://127.0.0.1:8790', phpVersion: '8.4', adminUrl: null, username: null, password: null },
+    });
+    assert.match(banner, /Site:    http:\/\/127\.0\.0\.1:8790\//);
+    assert.doesNotMatch(banner, /Admin:|Login:|null|undefined/);
+    const list = renderList([adapter]);
+    assert.match(list, /--laravel/);
+    assert.match(list, /CLI:\s+artisan/);
+    assert.doesNotMatch(list, /Admin:/);
+  });
+
   it('renders CMS header for headless commands', () => {
     const header = renderCmsHeader({
       adapter: { name: 'joomla', label: 'Joomla' },
@@ -213,7 +227,7 @@ describe('@cms-playground/cli UI banners, list, cache, and error renderers', () 
     assert.ok(header.includes('PHP: 8.4'));
   });
 
-  it('renders list output with all 5 CMS flags, logos, aliases, PHP versions, and admin paths', () => {
+  it('renders CMS flags, logos, aliases, PHP versions, and admin paths', () => {
     const adapters = [
       { name: 'joomla', aliases: ['joomla'], label: 'Joomla', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4'], adminPath: '/administrator/', cliEntrypoint: 'cli/joomla.php' },
       { name: 'wp', aliases: ['wp', 'wordpress'], label: 'WordPress', defaultPhp: '8.4', supportedPhp: ['8.3', '8.4'], adminPath: '/wp-admin/', cliEntrypoint: null },

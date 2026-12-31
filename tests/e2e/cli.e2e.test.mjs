@@ -1156,7 +1156,7 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
 });
 
 describe('CLI E2E: offline docs catalog', () => {
-  it('includes all 5 CMS adapters in `cms-playground docs adapter-steps --json`', async () => {
+  it('includes all built-in adapters in `cms-playground docs adapter-steps --json`', async () => {
     const res = await runCliProcess(['docs', 'adapter-steps', '--json']);
     assert.equal(res.exitCode, 0, res.stderr);
     const payload = JSON.parse(res.stdout.trim());
@@ -1168,6 +1168,7 @@ describe('CLI E2E: offline docs catalog', () => {
       'Drupal (--drupal)',
       'TYPO3 (--typo3)',
       'Kirby (--kirby)',
+      'Laravel (--laravel)',
     ]) {
       assert.ok(
         payload.data.topic.headings.includes(heading),

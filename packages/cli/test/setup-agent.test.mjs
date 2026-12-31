@@ -56,6 +56,7 @@ describe('@cms-playground/cli setup-agent', () => {
       '--drupal',
       '--typo3',
       '--kirby',
+      '--laravel',
       'fetch',
       'map',
       'docs',

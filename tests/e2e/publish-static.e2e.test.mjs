@@ -1,5 +1,5 @@
 // Cross-CMS live end-to-end test for `cms-playground publish-static`.
-// Creates a common landing page across all 5 CMSs (WordPress, Joomla, Drupal, TYPO3, Kirby)
+// Creates a common landing page across all built-in adapters
 // and verifies the static export + manifest + URL rewriting + admin exclusion flow.
 
 import assert from 'node:assert/strict';
@@ -82,6 +82,22 @@ const COMMON_LANDING_HTML = [
 ].join('\n');
 
 const CMS_CASES = [
+  {
+    name: 'laravel',
+    label: 'Laravel',
+    flag: '--laravel',
+    forbiddenOutputs: ['.env', 'database/database.sqlite', 'vendor/autoload.php'],
+    blueprint: {
+      steps: [
+        { step: 'writeFile', path: 'public/landing-theme.css', data: COMMON_CSS },
+        {
+          step: 'writeFile',
+          path: 'resources/views/welcome.blade.php',
+          data: `<!doctype html><title>${COMMON_TITLE}</title><main>${COMMON_LANDING_HTML}</main>`,
+        },
+      ],
+    },
+  },
   {
     name: 'wp',
     label: 'WordPress',

@@ -1,6 +1,6 @@
 # Getting Started with `@cms-playground`
 
-`@cms-playground` lets you boot **Joomla**, **WordPress**, **Drupal**, **TYPO3**, and **Kirby** locally inside WebAssembly (`@php-wasm/node`)—with no local PHP, Apache/Nginx, or MySQL installation required.
+`@cms-playground` lets you boot **Joomla**, **WordPress**, **Drupal**, **TYPO3**, **Kirby**, and **Laravel** locally inside WebAssembly (`@php-wasm/node`)—with no local PHP, Apache/Nginx, or MySQL installation required.
 
 ---
 
@@ -73,6 +73,17 @@ npx @cms-playground/cli start --kirby
 - **Drupal** (`--drupal[=<ver>]`): Downloads official Drupal core, installs on SQLite (`minimal` profile), and serves the frontend and `/user/login`.
 - **TYPO3** (`--typo3[=<ver>]`): Downloads official TYPO3 (default `13`), runs SQLite setup, and serves the backend at `/typo3` (plus native `cms-playground cli --typo3 -- <args>`).
 - **Kirby** (`--kirby[=<ver>]`): Downloads the official Kirby Starterkit (flat-file, zero DB), creates a Panel admin account (`admin@example.com`), and serves the frontend and `/panel`.
+
+### Start a Laravel application
+
+```bash
+npx @cms-playground/cli start --laravel
+npx @cms-playground/cli cli --laravel -- route:list
+```
+
+[Laravel](LARAVEL.md) defaults to version 13 on PHP 8.4. Use `--laravel=12` for Laravel 12. The CLI runs Composer inside PHP-WASM, generates a fresh application key, and runs migrations on SQLite. Visit `/up` to check the application. Laravel has no built-in admin account, so omit `--login`.
+
+Use `--auto-mount=./my-app` to preview a project containing `artisan` and a `composer.json` dependency on `laravel/framework`. Use `--site=./my-app` for an existing app with its own dependencies and configuration.
 
 ### Auto-mount a local extension, plugin, or theme
 

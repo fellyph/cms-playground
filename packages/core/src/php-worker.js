@@ -3,12 +3,13 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { createOverlayFsMountHandler } from './overlay-fs.js';
 import { loadHotPackAsync } from './prepared-cache.js';
-import { DOCUMENT_ROOT, bootPhp, loadPhpWasm, mountDirectories } from './runtime.js';
+import { DOCUMENT_ROOT, bootPhp, loadPhpWasm, mountDirectories, mountSiteDirectory } from './runtime.js';
 
 const {
   phpVersion,
   extensions = [],
   documentRoot = DOCUMENT_ROOT,
+  httpRoot = documentRoot,
   url,
   rootMode,
   preparedDir = null,
@@ -19,10 +20,12 @@ const {
 
 let php = null;
 let handler = null;
+let refreshMounts = null;
+let mountRevision = 0;
 let currentFileNotFoundAction = { type: '404' };
 
 async function init() {
-  const [{ PHPRequestHandler, createNodeFsMountHandler }, bootedPhp, preloadedPack] = await Promise.all([
+  const [{ SiteRequestHandler }, bootedPhp, preloadedPack] = await Promise.all([
     loadPhpWasm(),
     bootPhp({ phpVersion: String(phpVersion), extensions }),
     rootMode === 'overlay' && preparedDir ? loadHotPackAsync(preparedDir) : Promise.resolve(null),
@@ -36,7 +39,7 @@ async function init() {
       createOverlayFsMountHandler(preparedDir, upperDir, { preloadedPack, sharedUpper: true })
     );
   } else if (rootHostDir) {
-    await php.mount(documentRoot, createNodeFsMountHandler(rootHostDir));
+    refreshMounts = await mountSiteDirectory(php, rootHostDir, documentRoot);
   } else {
     throw new Error('PHP worker requires either overlay (preparedDir + upperDir) or rootHostDir');
   }
@@ -47,9 +50,9 @@ async function init() {
     await mountDirectories(php, mounts);
   }
 
-  handler = new PHPRequestHandler({
+  handler = new SiteRequestHandler({
     php,
-    documentRoot,
+    documentRoot: httpRoot,
     absoluteUrl: url,
     cookieStore: false,
     getFileNotFoundAction: () => currentFileNotFoundAction,
@@ -77,6 +80,10 @@ parentPort.on('message', async (msg) => {
   const { id, url: reqUrl, method, headers, body, fileNotFoundAction } = msg;
 
   try {
+    if (refreshMounts && msg.mountRevision !== mountRevision) {
+      await refreshMounts(mounts);
+      mountRevision = msg.mountRevision;
+    }
     currentFileNotFoundAction = fileNotFoundAction ?? { type: '404' };
     const phpResponse = await handler.request({
       url: reqUrl,
