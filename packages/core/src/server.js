@@ -247,7 +247,6 @@ async function bootSite({
   url = DEFAULT_URL,
   site = null,
   reset = false,
-  stageDir = null,
   allowCli = false,
   sharedRoot = false,
   remoteMount = null,
@@ -376,7 +375,7 @@ async function bootSite({
   let ephemeralRootDir = null;
   let remoteTempDir = null;
   let remoteSession = null;
-  let rootHostDir = absSite ?? stageDir ?? null;
+  let rootHostDir = absSite;
   let rootMountHandler = null;
   let refreshMounts = null;
 
@@ -402,7 +401,6 @@ async function bootSite({
     const canUsePreparedCache =
       !absSite &&
       !reset &&
-      !stageDir &&
       !remoteMount &&
       mountsBeforeInstall.length === 0 &&
       typeof adapter.reconfigurePrepared === 'function' &&
@@ -437,7 +435,7 @@ async function bootSite({
     let info = {};
 
     const ensureEphemeralRootMounted = async () => {
-      if (!absSite && !stageDir && (sharedRoot || (allowCli && adapter.cliEntrypoint))) {
+      if (!absSite && (sharedRoot || (allowCli && adapter.cliEntrypoint))) {
         ephemeralRootDir = mkdtempSync(join(tmpdir(), `cms-pg-site-${adapter.name}-`));
         rootHostDir = ephemeralRootDir;
         refreshMounts = await mountSiteDirectory(php, ephemeralRootDir);
@@ -585,17 +583,13 @@ async function bootSite({
       info = await configureSite(setup, { url, password, ...restored, remote: true });
       remoteSession.setPhp(php, DOCUMENT_ROOT, info.remoteStatePaths);
     } else {
-      if (absSite && !reset) {
-        statusLog(`Mounting local site ${absSite}...`);
+      if (absSite) {
+        if (!reset) statusLog(`Mounting local site ${absSite}...`);
         refreshMounts = await mountSiteDirectory(php, absSite);
       } else {
-        const mountHostDir = absSite ?? stageDir;
-        if (mountHostDir) {
-          refreshMounts = await mountSiteDirectory(php, mountHostDir);
-        } else {
-          await ensureEphemeralRootMounted();
-        }
-
+        await ensureEphemeralRootMounted();
+      }
+      if (!absSite || reset) {
         bundle = await installSiteFiles(setup);
       }
       info = await configureSite(setup, { url, password, site: reset ? null : absSite, bundle });
@@ -753,22 +747,22 @@ function assertCliEntrypoint(adapter) {
 }
 
 /**
- * Runs the CMS's native CLI on a fresh PHP instance over an already prepared document root.
+ * PHP-WASM needs a fresh instance for php.cli() after php.run(). Remount the
+ * same document root so the CLI sees the site's configuration and Blueprint writes.
  */
-async function execCmsCli({ adapter, phpVersion, rootMountHandler, mounts, args }) {
+async function execCmsCli({ adapter, booted, mounts = [], args }) {
+  const { phpVersion, version, rootHostDir, rootMountHandler } = booted;
+  const { createNodeFsMountHandler } = await loadPhpWasm();
   const php = await bootPhp({ phpVersion, extensions: adapter.phpExtensions });
   try {
-    await php.mount(DOCUMENT_ROOT, rootMountHandler);
+    await php.mount(DOCUMENT_ROOT, rootMountHandler ?? createNodeFsMountHandler(rootHostDir));
     php.chdir(DOCUMENT_ROOT);
-
-    if (mounts.length > 0) {
-      await mountDirectories(php, mounts);
-    }
+    await mountDirectories(php, [...booted.mounts, ...mounts]);
 
     const response = await php.cli(['php', `${DOCUMENT_ROOT}/${adapter.cliEntrypoint}`, ...args.map(String)]);
     const stdout = await response.stdoutText;
     const stderr = await response.stderrText;
-    return { exitCode: await response.exitCode, stdout, stderr };
+    return { exitCode: await response.exitCode, stdout, stderr, version, phpVersion };
   } finally {
     try {
       php.exit();
@@ -1201,16 +1195,8 @@ export async function startPlayground({
       return await runExclusive(async () => {
         assertOpen();
 
-        const { createNodeFsMountHandler } = await loadPhpWasm();
         try {
-          const output = await execCmsCli({
-            adapter,
-            phpVersion: sitePhp,
-            rootMountHandler: booted.rootMountHandler ?? createNodeFsMountHandler(booted.rootHostDir),
-            mounts: booted.mounts,
-            args,
-          });
-          return { ...output, version: siteVersion, phpVersion: sitePhp };
+          return await execCmsCli({ adapter, booted, args });
         } finally {
           if (booted.refreshMounts) {
             workerPool?.invalidateMounts();
@@ -1579,49 +1565,27 @@ export async function runCmsCli({
 }) {
   assertCliEntrypoint(adapter);
 
-  let tempSiteDir = null;
-  let booted = null;
-
+  const booted = await bootSite({
+    adapter,
+    version,
+    phpVersion,
+    site,
+    reset,
+    allowCli: true,
+    mountsBeforeInstall,
+    autoMount,
+    blueprintSource,
+    verbosity,
+    quiet,
+    log,
+  });
   try {
-    if (!site) {
-      // @php-wasm cannot call php.cli() after php.run() on the same WASM instance.
-      // Stage bundle unpack + configure into a temp directory via bootSite(),
-      // then run php.cli() on a fresh PHP instance mounted to that directory.
-      tempSiteDir = mkdtempSync(join(tmpdir(), 'cms-playground-cli-'));
-    }
-
-    booted = await bootSite({
-      adapter,
-      version,
-      phpVersion,
-      site,
-      reset,
-      stageDir: tempSiteDir,
-      mountsBeforeInstall,
-      autoMount,
-      blueprintSource,
-      verbosity,
-      quiet,
-      log,
-    });
-
     try {
       booted.php.exit();
     } catch {}
 
-    const { createNodeFsMountHandler } = await loadPhpWasm();
-    const output = await execCmsCli({
-      adapter,
-      phpVersion: booted.phpVersion,
-      rootMountHandler: createNodeFsMountHandler(booted.rootHostDir),
-      mounts: [...booted.mounts, ...mounts],
-      args,
-    });
-    return { ...output, version: booted.version, phpVersion: booted.phpVersion };
+    return await execCmsCli({ adapter, booted, mounts, args });
   } finally {
-    booted?.dispose();
-    if (tempSiteDir) {
-      rmSync(tempSiteDir, { recursive: true, force: true });
-    }
+    booted.dispose();
   }
 }

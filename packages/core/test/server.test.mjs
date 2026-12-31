@@ -289,6 +289,60 @@ describe('@cms-playground/core server lifecycle and error paths', () => {
     }
   });
 
+  it('reuses the prepared site across runCmsCli calls and isolates Blueprint and CLI writes', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-cli-cache-'));
+    const prevCacheDir = process.env.CMS_PLAYGROUND_CACHE_DIR;
+    process.env.CMS_PLAYGROUND_CACHE_DIR = join(workDir, 'cache');
+    let builds = 0;
+    const adapter = createBaseAdapter({
+      cliEntrypoint: 'cli.php',
+      resolvePreparedHint: () => ({ version: '1.0', fingerprint: 'cli-v1' }),
+      reconfigurePrepared() {},
+      configure({ php, documentRoot }) {
+        builds++;
+        php.writeFile(`${documentRoot}/index.php`, '<?php echo "ready";');
+        php.writeFile(`${documentRoot}/state.txt`, 'initial');
+        php.writeFile(`${documentRoot}/cli.php`, `<?php
+          echo file_get_contents('state.txt') . '|' . file_get_contents('extra/value.txt');
+          if (file_put_contents('state.txt', 'modified by CLI') === false) exit(1);
+        `);
+      },
+    });
+
+    try {
+      const mountDir = join(workDir, 'extra');
+      mkdirSync(mountDir);
+      writeFileSync(join(mountDir, 'value.txt'), 'mounted');
+      const mounts = [{ hostPath: mountDir, vfsPath: '/var/www/html/extra' }];
+      const blueprintSource = join(workDir, 'blueprint.json');
+      writeFileSync(blueprintSource, JSON.stringify({
+        steps: [{ step: 'writeFile', path: 'state.txt', data: 'blueprint' }],
+      }));
+
+      const first = await runCmsCli({ adapter, mounts, blueprintSource, quiet: true });
+      assert.equal(first.exitCode, 0, first.stderr);
+      assert.equal(first.stdout, 'blueprint|mounted');
+
+      writeFileSync(join(mountDir, 'value.txt'), 'updated');
+      const second = await runCmsCli({ adapter, mounts, quiet: true });
+      assert.equal(second.exitCode, 0, second.stderr);
+      assert.equal(second.stdout, 'initial|updated');
+      assert.equal(builds, 1);
+
+      const custom = await runCmsCli({ adapter, mountsBeforeInstall: mounts, quiet: true });
+      assert.equal(custom.exitCode, 0, custom.stderr);
+      assert.equal(custom.stdout, 'initial|updated');
+      assert.equal(builds, 2, 'Pre-install mounts require a fresh install');
+    } finally {
+      if (prevCacheDir === undefined) {
+        delete process.env.CMS_PLAYGROUND_CACHE_DIR;
+      } else {
+        process.env.CMS_PLAYGROUND_CACHE_DIR = prevCacheDir;
+      }
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
   it('enforces site directory locks and recovers stale locks', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'cms-pg-site-lock-'));
     try {
