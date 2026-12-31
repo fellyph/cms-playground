@@ -218,6 +218,22 @@ The adapter defaults to Drupal 11.4.13. Its installer expects `autoload.php` at 
 
 ---
 
+## Laravel steps for `--laravel`
+
+Use `runArtisan` with a non-empty `command` string. The step runs non-interactively in the current Laravel application and fails the Blueprint if the command fails. Write files relative to the application root. Only files under `public/` are directly accessible over HTTP.
+
+```json
+{
+  "preferredVersions": { "laravel": "13", "php": "8.4" },
+  "landingPage": "/",
+  "steps": [
+    { "step": "runArtisan", "command": "migrate:status" },
+    { "step": "writeFile", "path": "resources/views/welcome.blade.php", "data": "<h1>Laravel {{ app()->version() }}</h1>" },
+    { "step": "writeFile", "path": "public/ready.txt", "data": "ready" }
+  ]
+}
+```
+
 ## CMS-Specific Pitfalls & Admin Content Recipes
 
 For CMS-specific gotchas when seeding Admin-editable content (Joomla `#__workflow_associations` and `com_fields`, Drupal `page.front` and `EntityFormDisplay` widgets, TYPO3 randomized SQLite paths and password policy, WordPress `show_in_rest` post meta), see [CMS-Specific Pitfalls & Admin Content Recipes](../packages/cli/skills/cms-playground/references/blueprints.md#cms-specific-pitfalls--admin-content-recipes) in the bundled agent skill reference.

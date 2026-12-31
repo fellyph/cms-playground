@@ -11,6 +11,7 @@ const BRAND_ALIASES = Object.freeze({
   drupal: 'drupal',
   typo3: 'typo3',
   kirby: 'kirby',
+  laravel: 'laravel',
 });
 
 export function stripAnsi(text) {
@@ -162,6 +163,24 @@ export const CMS_BRANDS = Object.freeze({
     ]),
     hints: Object.freeze([
       'Flat-file CMS: edit content/ directly or sign in at /panel.',
+    ]),
+  }),
+  laravel: Object.freeze({
+    id: 'laravel',
+    label: 'Laravel',
+    tagline: 'PHP framework with Artisan and SQLite',
+    colorCode: 196,
+    accentCode: 203,
+    logo: Object.freeze([
+      '      ____         ',
+      '     /   /         ',
+      '    /   /      __  ',
+      '   /   /      / /  ',
+      '  /   /______/ /   ',
+      ' /____________/    ',
+    ]),
+    hints: Object.freeze([
+      'Define web routes in routes/web.php and place public assets in public/.',
     ]),
   }),
 });
@@ -374,9 +393,14 @@ export function renderStartBanner({
     ...combineLogoAndMeta(logoLines, metaLines),
     '',
     `  ${palette.dim('Site:')}    ${palette.underline(palette.cyan(`${instance.url}/`))}`,
-    `  ${palette.dim('Admin:')}   ${palette.underline(palette.cyan(instance.adminUrl))}`,
-    `  ${palette.dim('Login:')}   ${palette.bold(instance.username)} ${palette.dim('/')} ${palette.bold(instance.password)}`,
   ];
+
+  if (instance.adminUrl) {
+    lines.push(`  ${palette.dim('Admin:')}   ${palette.underline(palette.cyan(instance.adminUrl))}`);
+  }
+  if (instance.username != null && instance.password != null) {
+    lines.push(`  ${palette.dim('Login:')}   ${palette.bold(instance.username)} ${palette.dim('/')} ${palette.bold(instance.password)}`);
+  }
 
   if (siteDir) {
     lines.push(`  ${palette.dim('SiteDir:')} ${siteDir}`);
@@ -450,7 +474,7 @@ export function renderList(adapters, { color = false } = {}) {
       palette.dim(brand.tagline),
       '',
       `${palette.dim('PHP:')}   ${supportedPhp}${defaultPhp ? ` ${palette.dim(`(default ${defaultPhp})`)}` : ''}`,
-      `${palette.dim('Admin:')} ${adapter.adminPath ?? '/'}`,
+      adapter.adminPath === null ? '' : `${palette.dim('Admin:')} ${adapter.adminPath ?? '/'}`,
       adapter.cliEntrypoint
         ? `${palette.dim('CLI:')}   ${adapter.cliEntrypoint}`
         : palette.dim(`Start: cms-playground start --${adapter.name}`),

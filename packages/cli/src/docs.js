@@ -35,7 +35,9 @@ function buildAdapterStepsTopic() {
     lines.push('', `## ${sectionHeading}`, '');
     lines.push(`- Default version: \`${adapter.defaultVersion ?? 'latest'}\``);
     lines.push(`- Supported PHP: ${(adapter.supportedPhp ?? []).join(', ') || 'default'}`);
-    lines.push(`- Admin path: \`${adapter.adminPath ?? '/'}\``);
+    if (adapter.adminPath !== null) {
+      lines.push(`- Admin path: \`${adapter.adminPath ?? '/'}\``);
+    }
     if (adapter.cliEntrypoint) {
       lines.push(`- Native CLI: \`${adapter.cliEntrypoint}\``);
     }

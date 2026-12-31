@@ -11,21 +11,25 @@ import { DOCUMENT_ROOT, phpSingleQuote, runPhpCode, unpackZip } from './runtime.
 export const CORE_STEP_SCHEMAS = Object.freeze({
   runPHP: Object.freeze({
     requiredFields: ['code'],
+    stringFields: ['code'],
     optionalFields: [],
     description: 'Execute PHP code inside the site document root',
   }),
   writeFile: Object.freeze({
     requiredFields: ['path', 'data'],
+    stringFields: ['path'],
     optionalFields: [],
     description: 'Write a file relative to the site document root',
   }),
   mkdir: Object.freeze({
     requiredFields: ['path'],
+    stringFields: ['path'],
     optionalFields: [],
     description: 'Create a directory relative to the site document root',
   }),
   unzip: Object.freeze({
     requiredFields: ['url'],
+    stringFields: ['url'],
     optionalFields: ['to'],
     description: 'Download or read a zip archive and unpack it into the VFS',
   }),
@@ -184,13 +188,6 @@ function validateBlueprint(blueprint, source) {
   return blueprint;
 }
 
-const STRING_REQUIRED_STEP_FIELDS = Object.freeze({
-  runPHP: ['code'],
-  writeFile: ['path'],
-  mkdir: ['path'],
-  unzip: ['url'],
-});
-
 /**
  * Validates all steps in a blueprint against core and adapter schemas before booting PHP-WASM.
  */
@@ -227,9 +224,9 @@ export function validateBlueprintSteps(
     if (schema) {
       for (const field of schema.requiredFields ?? []) {
         const value = step[field];
-        const mustBeNonEmptyString = STRING_REQUIRED_STEP_FIELDS[step.step]?.includes(field);
+        const mustBeNonEmptyString = schema.stringFields?.includes(field);
         const isMissing = mustBeNonEmptyString
-          ? typeof value !== 'string' || value.length === 0
+          ? typeof value !== 'string' || value.trim().length === 0
           : value === undefined || value === null;
 
         if (isMissing) {

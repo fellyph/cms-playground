@@ -94,7 +94,7 @@ A phased roadmap for `@cms-playground`, modeled on [`@wp-playground/cli`](https:
 - [ ] **Additional CMS adapters**
   - `@cms-playground/drupal` (SQLite-native Drupal)
   - `@cms-playground/typo3`
-  - `@cms-playground/laravel` (for PHP framework previews)
+  - [x] [`@cms-playground/laravel`](docs/LARAVEL.md) for Laravel 12 and 13 previews
 - [ ] **Unified Blueprint & Browser bridge**
   - Share adapter Blueprint definitions between `@cms-playground/cli` and browser-based playgrounds (such as `joomla-playground`).
 

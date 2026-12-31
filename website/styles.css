@@ -834,6 +834,12 @@ main {
   border: 1px solid rgba(250, 204, 21, 0.36);
 }
 
+.cms-badge-laravel {
+  background-color: rgba(255, 45, 32, 0.15);
+  color: #ff958d;
+  border: 1px solid rgba(255, 80, 68, 0.36);
+}
+
 .cms-badge-multi {
   background-color: rgba(167, 139, 250, 0.16);
   color: #c4b5fd;

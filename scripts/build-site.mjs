@@ -47,7 +47,8 @@ export async function buildSite({ outDir = outputDir } = {}) {
 
   const builtHtml = html
     .replace(/PHP-WASM CLI v[\d.]+/g, `PHP-WASM CLI v${version}`)
-    .replaceAll('--drupal --auto-mount', `${versionFlags('drupal')} --auto-mount`);
+    .replaceAll('--drupal --auto-mount', `${versionFlags('drupal')} --auto-mount`)
+    .replaceAll('--laravel --auto-mount', `${versionFlags('laravel')} --auto-mount`);
   await fs.writeFile(path.join(outDir, 'index.html'), builtHtml, 'utf8');
   await fs.writeFile(path.join(outDir, '.nojekyll'), '', 'utf8');
 
