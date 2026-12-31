@@ -83,6 +83,23 @@ describe('@cms-playground/cli map command', () => {
     }
   });
 
+  it('lists Laravel and Artisan in projected commands without inventing an admin path', async () => {
+    const map = buildCliMap();
+    const laravel = map.adapters.find((adapter) => adapter.name === 'laravel');
+    assert.equal(laravel?.cliEntrypoint, 'artisan');
+    assert.equal(laravel.adminPath, null);
+    const runArtisan = map.blueprintSteps.find((entry) => entry.step === 'runArtisan');
+    assert.equal(runArtisan.adapter, 'laravel');
+    assert.deepEqual(runArtisan.requiredFields, ['command']);
+    for (const id of ['start', 'cli', 'run-blueprint', 'build-snapshot', 'publish-static', 'fetch', 'sync', 'cache', 'doctor']) {
+      const command = map.commands.find((entry) => entry.id === id);
+      assert.ok(command.flags.some((flag) => flag.name === '--laravel'), `Missing --laravel in ${id}`);
+    }
+    assert.ok(buildCliPaths(map).includes('cms-playground cli --laravel -- <args...>'));
+    const { output } = await captureLogs(() => run(['list', '--json'], { env: {} }));
+    assert.deepEqual(JSON.parse(output).data.adapters.find((adapter) => adapter.name === 'laravel'), laravel);
+  });
+
   it('dynamically reflects newly registered custom adapters and their blueprint steps', () => {
     const customAdapter = {
       name: 'customcms',

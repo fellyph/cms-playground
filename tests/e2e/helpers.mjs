@@ -74,7 +74,7 @@ export function runCliProcess(args, { cwd = ROOT_DIR, env = {}, timeoutMs = 120_
  */
 export async function startCliServer(
   args,
-  { cwd = ROOT_DIR, env = {}, startupTimeoutMs = 120_000 } = {}
+  { cwd = ROOT_DIR, env = {}, startupTimeoutMs = 120_000, expectAdmin = true } = {}
 ) {
   const child = spawn(process.execPath, [CLI_BIN, 'start', ...args], {
     cwd,
@@ -110,13 +110,13 @@ export async function startCliServer(
       const adminMatch = stdout.match(/^\s*Admin:\s+(http:\/\/[^\s]+)\r?$/m);
       const loginMatch = stdout.match(/^\s*Login:\s+(\S+)\s+\/\s+(\S+)\r?$/m);
 
-      if (siteMatch && adminMatch && loginMatch && stdout.includes('Press Ctrl+C to stop.')) {
+      if (siteMatch && (!expectAdmin || (adminMatch && loginMatch)) && stdout.includes('Press Ctrl+C to stop.')) {
         clearTimeout(timer);
         resolveReady({
           url: siteMatch[1],
-          adminUrl: adminMatch[1],
-          username: loginMatch[1],
-          password: loginMatch[2],
+          adminUrl: adminMatch?.[1] ?? null,
+          username: loginMatch?.[1] ?? null,
+          password: loginMatch?.[2] ?? null,
         });
       }
     };
@@ -158,7 +158,7 @@ export async function startCliServer(
           setTimeout(() => {
             child.kill('SIGKILL');
             rejectTimeout(new Error(`Timed out waiting for cms-playground to exit on ${signal}`));
-          }, timeoutMs)
+          }, timeoutMs).unref()
         ),
       ]);
 

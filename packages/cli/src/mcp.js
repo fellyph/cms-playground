@@ -45,15 +45,15 @@ export const MCP_TOOLS = Object.freeze([
   {
     name: 'start_playground',
     description:
-      'Boot a PHP-WASM CMS instance (e.g. joomla, wp, drupal, typo3, kirby) and start a local HTTP server. Returns an instance id, URLs, and credentials.',
+      'Start a local PHP-WASM server for a CMS or Laravel app. Returns an instance ID, URL and any available admin credentials.',
     inputSchema: {
       type: 'object',
       properties: {
         cms: {
           type: 'string',
-          description: 'CMS adapter name or alias (e.g. joomla, wp, wordpress, drupal, typo3, kirby).',
+          description: 'CMS adapter name or alias (e.g. joomla, wp, wordpress, drupal, typo3, kirby, laravel).',
         },
-        version: { type: 'string', description: 'Optional CMS version (defaults to adapter latest).' },
+        version: { type: 'string', description: 'Optional version (uses the adapter default when omitted).' },
         php: { type: 'string', description: 'Optional PHP version (e.g. 8.3, 8.4).' },
         port: {
           type: 'integer',
@@ -66,7 +66,7 @@ export const MCP_TOOLS = Object.freeze([
         blueprint: { type: 'string', description: 'Blueprint JSON file path or URL to execute after boot.' },
         autoMount: {
           oneOf: [{ type: 'boolean' }, { type: 'string' }],
-          description: 'Auto-detect and mount a local CMS extension/plugin/theme (true for cwd or explicit path).',
+          description: 'Auto-detect and mount a local project, extension, plugin or theme (true for cwd or explicit path).',
         },
         mounts: {
           type: 'array',
@@ -165,7 +165,7 @@ export const MCP_TOOLS = Object.freeze([
         site: { type: 'string', description: 'Optional local site directory to mount.' },
         autoMount: {
           oneOf: [{ type: 'boolean' }, { type: 'string' }],
-          description: 'Auto-detect and mount a local extension/plugin/theme.',
+          description: 'Auto-detect and mount a local project, extension, plugin or theme.',
         },
         mounts: { type: 'array', items: { type: 'string' } },
         mountsBeforeInstall: { type: 'array', items: { type: 'string' } },
@@ -177,7 +177,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'run_cms_cli',
-    description: 'Run the CMS native CLI (e.g. cli/joomla.php, typo3) in PHP-WASM and return exitCode, stdout, and stderr.',
+    description: 'Run the native CLI (e.g. cli/joomla.php, typo3, artisan) in PHP-WASM and return exitCode, stdout, and stderr.',
     inputSchema: {
       type: 'object',
       properties: {

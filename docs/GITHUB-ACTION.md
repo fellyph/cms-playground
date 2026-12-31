@@ -1,6 +1,6 @@
 # GitHub Action (`action.yml`)
 
-Use `@cms-playground`'s composite GitHub Action in your extension, plugin, or theme CI workflow to boot Joomla, WordPress, Drupal, TYPO3, or Kirby inside WebAssembly (`@php-wasm/node`) without configuring PHP, Apache/Nginx, or MySQL services.
+Use `@cms-playground`'s composite GitHub Action in your extension, plugin, or theme CI workflow to boot Joomla, WordPress, Drupal, TYPO3, Kirby, or Laravel inside WebAssembly (`@php-wasm/node`) without configuring PHP, Apache/Nginx, or MySQL services.
 
 ## Quick Start
 
@@ -51,7 +51,7 @@ Run a Blueprint without keeping an HTTP server alive using `mode: run-blueprint`
 
 | Input | Default | Description |
 |---|---|---|
-| `cms` | *(required)* | CMS adapter name or alias (`joomla`, `wp`, `wordpress`, `drupal`, `typo3`, `kirby`) |
+| `cms` | *(required)* | CMS adapter name or alias (`joomla`, `wp`, `wordpress`, `drupal`, `typo3`, `kirby`, `laravel`) |
 | `version` | `''` | Optional CMS version (defaults to adapter latest) |
 | `php` | `''` | Optional PHP version (`8.3`, `8.4`, `8.5`) |
 | `blueprint` | `''` | Blueprint JSON file path or URL |
@@ -66,6 +66,8 @@ Run a Blueprint without keeping an HTTP server alive using `mode: run-blueprint`
 | `cache` | `'true'` | Cache `~/.cache/cms-playground/<cms>` with `actions/cache` |
 
 ## Outputs
+
+For [Laravel](LARAVEL.md), check `/up` at the returned URL. The admin URL, username, and password outputs are empty.
 
 | Output | Description |
 |---|---|

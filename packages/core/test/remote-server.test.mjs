@@ -88,6 +88,41 @@ function createSqliteTestAdapter() {
 }
 
 describe('@cms-playground/core remote mount, /__sync, syncRemoteSite, and spacefast static publish', () => {
+  it('restores application files after a standalone pull that already populated public/index.php', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cms-pg-public-restore-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const source = join(root, 'source');
+    const site = join(root, 'site');
+    const remoteMount = pathToFileURL(join(root, 'store')).href;
+    const adapter = {
+      name: 'test-public-restore',
+      statePaths: ['public'],
+      publicDir: 'public',
+      cliEntrypoint: 'artisan',
+      async resolveBundle() {
+        const php = await bootPhp();
+        try {
+          php.mkdir('/bundle/public');
+          php.writeFile('/bundle/public/index.php', '<?php echo "initial";');
+          php.writeFile('/bundle/artisan', '<?php echo "restored";');
+          return { zipBytes: await packZip(php, '/bundle') };
+        } finally {
+          php.exit();
+        }
+      },
+      async configure() {},
+    };
+    mkdirSync(join(source, 'public'), { recursive: true });
+    writeFileSync(join(source, 'public/index.php'), '<?php echo "saved";');
+    await syncRemoteSite({ adapter, site: source, remoteMount, direction: 'push' });
+    await syncRemoteSite({ adapter, site, remoteMount, direction: 'pull' });
+    assert.equal(existsSync(join(site, 'artisan')), false);
+    const instance = await startPlayground({ adapter, site, remoteMount, listen: false, quiet: true });
+    t.after(() => instance.close());
+    assert.equal((await instance.runCli()).stdout, 'restored');
+    assert.equal(new TextDecoder().decode((await instance.dispatch({ url: '/' })).body), 'saved');
+  });
+
   it('takes a consistent snapshot between PHP requests with two workers', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'cms-pg-workers-'));
     const site = join(root, 'site');

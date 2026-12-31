@@ -160,7 +160,7 @@ async function checkAutoMount(cwd, { cms, getAdapterImpl, listAdaptersImpl }) {
   return {
     name: 'auto-mount',
     ok: true,
-    message: `No CMS extension/plugin/theme detected in ${absDir}`,
+    message: `No project, extension, plugin or theme detected in ${absDir}`,
     details: { detected: false, cms: cms ?? null },
   };
 }

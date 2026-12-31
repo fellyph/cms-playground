@@ -1,6 +1,6 @@
 # Hands-On Tutorial: Testing CMSs Locally with `@cms-playground`
 
-This step-by-step tutorial walks you through running the `@cms-playground` CLI locally, spinning up and testing all five built-in CMSs (**Joomla**, **WordPress**, **Drupal**, **TYPO3**, and **Kirby**), automating setup with a Blueprint, mounting local code, running native CMS CLI commands, and exporting a `.zip` snapshot.
+This step-by-step tutorial walks you through running the `@cms-playground` CLI locally, spinning up and testing all six built-in adapters (**Joomla**, **WordPress**, **Drupal**, **TYPO3**, **Kirby**, and **Laravel**), automating setup with a Blueprint, mounting local code, running native CMS CLI commands, and exporting a `.zip` snapshot.
 
 No local PHP, Apache/Nginx, or MySQL/MariaDB server is required—everything runs inside WebAssembly (`@php-wasm/node`).
 
@@ -37,9 +37,10 @@ Expected output:
 --drupal     Drupal       PHP: 8.3, 8.4, 8.5 (default 8.4)
 --typo3      TYPO3        PHP: 8.2, 8.3, 8.4 (default 8.4)
 --kirby      Kirby        PHP: 8.3, 8.4, 8.5 (default 8.4)
+--laravel    Laravel      PHP: 8.3, 8.4, 8.5 (default 8.4)
 ```
 
-> **Tip:** You can also run the CLI directly from source with `node packages/cli/bin/cms-playground.mjs <command>` or via the workspace shortcuts (`npm run start:joomla`, `npm run start:wp`, `npm run start:drupal`, `npm run start:typo3`, `npm run start:kirby`).
+> **Tip:** You can also run the CLI directly from source with `node packages/cli/bin/cms-playground.mjs <command>` or via the workspace shortcuts (`npm run start:joomla`, `npm run start:wp`, `npm run start:drupal`, `npm run start:typo3`, `npm run start:kirby`, `npm run start:laravel`).
 
 ---
 
@@ -128,6 +129,14 @@ Kirby uses the official flat-file Starterkit (zero database) and provisions a Pa
 - **Site:** `http://127.0.0.1:8794/` (`Mægazine | Home`)
 - **Panel:** `http://127.0.0.1:8794/panel` (`admin@example.com` / `<generated-password>`)
 
+### 6. Laravel
+
+```bash
+npx cms-playground start --laravel --port=8795
+```
+
+Open `http://127.0.0.1:8795/` to see the welcome page. Check `/up` for an HTTP 200 response. To list routes in a fresh application, run `npx cms-playground cli --laravel -- route:list`. See the [Laravel guide](LARAVEL.md) to reuse an application across commands.
+
 ### Summary of Built-in CMSs
 
 | CMS | Flag | Admin / Login Path | Default Username | Storage |
@@ -137,6 +146,7 @@ Kirby uses the official flat-file Starterkit (zero database) and provisions a Pa
 | **Drupal** | `--drupal` | `/user/login` | `admin` | SQLite (`minimal` profile) |
 | **TYPO3** | `--typo3` | `/typo3` | `admin` | SQLite (`SetupCommand`) |
 | **Kirby** | `--kirby` | `/panel` | `admin@example.com` | Flat-file (Starterkit) |
+| **Laravel** | `--laravel` | None | None | SQLite |
 
 ---
 
