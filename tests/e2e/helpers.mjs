@@ -152,17 +152,20 @@ export async function startCliServer(
 
       child.kill(signal);
 
-      const result = await Promise.race([
-        exitPromise,
-        new Promise((_, rejectTimeout) =>
-          setTimeout(() => {
-            child.kill('SIGKILL');
-            rejectTimeout(new Error(`Timed out waiting for cms-playground to exit on ${signal}`));
-          }, timeoutMs).unref()
-        ),
-      ]);
-
-      return result;
+      let timer;
+      try {
+        return await Promise.race([
+          exitPromise,
+          new Promise((_, rejectTimeout) => {
+            timer = setTimeout(() => {
+              child.kill('SIGKILL');
+              rejectTimeout(new Error(`Timed out waiting for cms-playground to exit on ${signal}`));
+            }, timeoutMs).unref();
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

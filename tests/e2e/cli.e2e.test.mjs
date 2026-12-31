@@ -32,7 +32,7 @@ function assertStoppedCleanly(exit, signal) {
 }
 
 describe('CLI E2E: start command, routing & signal handling', () => {
-  it('starts a Joomla site, serves SEF routes and 404s, and exits cleanly on SIGTERM', async () => {
+  it('starts a Joomla site, serves SEF routes and 404s, and exits cleanly on SIGTERM', async (t) => {
     const tmp = createTempDir('e2e-joomla-start-');
     try {
       createMockJoomlaSite(tmp.dir);
@@ -68,8 +68,15 @@ describe('CLI E2E: start command, routing & signal handling', () => {
         const missingAdmin = await fetch(`${server.url}/administrator/does-not-exist`);
         assert.equal(missingAdmin.status, 404);
       } finally {
-        const exit = await server.stop('SIGTERM');
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const kill = t.mock.method(server.child, 'kill');
+        const timeoutMs = 15_000;
+        const exit = await server.stop('SIGTERM', timeoutMs);
         assertStoppedCleanly(exit, 'SIGTERM');
+
+        // A successful shutdown must cancel the fallback SIGKILL.
+        t.mock.timers.tick(timeoutMs);
+        assert.deepEqual(kill.mock.calls.map((call) => call.arguments[0]), ['SIGTERM']);
       }
     } finally {
       tmp.cleanup();
