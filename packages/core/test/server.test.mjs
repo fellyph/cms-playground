@@ -750,6 +750,7 @@ echo 'cli:' . $state . '|' . ($argv[1] ?? '');
         quiet: true,
       });
       try {
+        assert.equal(instance.loginUrl, null);
         assert.equal((await fetch(`${instance.url}/__login`)).status, 400);
       } finally {
         await instance.close();

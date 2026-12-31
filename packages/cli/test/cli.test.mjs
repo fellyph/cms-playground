@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { EXIT_CODES, PlaygroundError, getAdapter } from '@cms-playground/core';
 import { isAgentMode, openInBrowser, parseCliArgs, resolveOpenCommand, run, wantsJsonOutput } from '../src/cli.js';
 
@@ -35,6 +36,13 @@ describe('@cms-playground/cli parseCliArgs', () => {
     assert.throws(
       () => parseCliArgs(['start', '--joomla', '--ready-file=']),
       (err) => err instanceof PlaygroundError && err.code === 'missing_option' && err.exitCode === EXIT_CODES.VALIDATION
+    );
+  });
+
+  it('identifies the invalid port the user entered', () => {
+    assert.throws(
+      () => parseCliArgs(['start', '--wp', '--port=oops']),
+      (error) => error.code === 'invalid_port' && error.message.includes('oops')
     );
   });
 
@@ -231,6 +239,36 @@ describe('@cms-playground/cli run() command dispatch', () => {
     }
   });
 
+  it('fits help and list into a 48×24 terminal and preserves the full reference', async (t) => {
+    const stream = { isTTY: true, columns: 48 };
+    t.mock.getter(process, 'stdout', () => stream);
+    const output = async (...argv) => (await captureLogs(() => run(argv, { env: { NO_COLOR: '1' } }))).output;
+
+    const help = await output('--help');
+    const list = await output('list');
+    const { adapters } = JSON.parse(await output('list', '--json')).data;
+    for (const screen of [help, list]) {
+      const lines = screen.split('\n');
+      assert.ok(lines.length < 24 && lines.every((line) => line.length <= 48), screen);
+      assert.match(screen, /cms-playground start --wp/);
+      assert.match(screen, /--all/);
+      for (const adapter of adapters) {
+        assert.ok(screen.includes(`--${adapter.name}`));
+      }
+    }
+
+    const reference = JSON.parse(await output('--help', '--json')).data;
+    for (const command of reference.commands) assert.ok(help.includes(command), command);
+    assert.match(reference.help, /--mount-before-install/);
+    assert.equal(await output('--help', '--all'), reference.help);
+    const fullList = await output('list', '--all');
+    assert.match(fullList, /--wordpress/);
+    assert.match(fullList, /\/wp-admin\//);
+    stream.isTTY = false;
+    assert.equal(await output('--help'), reference.help);
+    assert.equal(await output('list'), fullList);
+  });
+
   it('prints focused per-command help for `<command> --help` and `<command> --help --json`', async () => {
     const startHelp = await captureLogs(() => run(['start', '--help'], { env: {} }));
     assert.equal(startHelp.result, 0);
@@ -251,7 +289,7 @@ describe('@cms-playground/cli run() command dispatch', () => {
   });
 
   it('lists registered CMS adapters for list command', async () => {
-    const { result, output } = await captureLogs(() => run(['list']));
+    const { result, output } = await captureLogs(() => run(['list', '--all']));
     assert.equal(result, 0);
     assert.match(output, /--joomla/);
     assert.match(output, /--wp/);
@@ -709,6 +747,22 @@ echo '<html><body><a href="/broken-page">Broken</a></body></html>';
       () => parseCliArgs(['publish-static', '--wp', '--access=internal']),
       (err) => err instanceof PlaygroundError && err.code === 'invalid_option' && err.exitCode === EXIT_CODES.VALIDATION
     );
+  });
+
+  it('shows local file changes for sync status and push previews', async (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'cms-pg-cli-sync-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    mkdirSync(join(cwd, 'site'));
+    writeFileSync(join(cwd, 'site', 'wp-config.php'), '<?php // test');
+    const remote = pathToFileURL(join(cwd, 'remote')).href;
+    const args = ['sync', '--wp', '--site=site', `--remote-mount=${remote}`];
+    for (const flag of ['--direction=status', '--dry-run']) {
+      const { result, output } = await captureLogs(() => run([...args, flag], { cwd, env: {} }));
+      assert.equal(result, EXIT_CODES.OK);
+      assert.match(output, /1 added, 0 modified, 0 deleted/);
+      assert.match(output, /No files written/);
+      assert.doesNotMatch(output, /push completed/);
+    }
   });
 
   it('prints sync --help and rejects sync without --remote-mount', async () => {

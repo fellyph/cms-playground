@@ -26,4 +26,6 @@ npx @cms-playground/cli cli --laravel -- route:list
 
 The first run installs Laravel 13 with Composer inside PHP-WASM. Use `--laravel=12` for Laravel 12. Run `npx @cms-playground/cli docs laravel` for local project and SQLite setup.
 
+Use `--help` for examples or `start --help` for startup options. In a terminal, `--help --all` and `list --all` expand the compact views. Piped output keeps the full reference.
+
 [Full CLI options, Blueprints, project config, and GitHub Action docs](https://github.com/fellyph/cms-playground/blob/main/docs/GETTING-STARTED.md)
